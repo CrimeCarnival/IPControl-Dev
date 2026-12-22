@@ -1,0 +1,146 @@
+# IPControl Mac Agent
+
+For Windows integration, start with the [Mac–Windows sync log and test checklist](docs/sync-log.md) and the [protocol notes](docs/mac-win-alignment.md).
+
+This repository now contains only the macOS controlled-side Agent for IPControl. The Windows Host is maintained outside this Mac-side workspace.
+
+## Projects
+
+- `src/IPControl.Agent`: macOS receiver that listens on TCP port `47477`, reports screen size, and injects input through CoreGraphics.
+- `src/IPControl.Shared`: JSON line protocol, shared packet models, heartbeat, TLS, and UDP discovery contracts needed by the Mac Agent.
+
+## Features
+
+- Native macOS input injection via CoreGraphics `CGEvent`.
+- Optional TLS transport.
+- Pairing token challenge/response before input is accepted.
+- Low-latency binary input channel with automatic JSON line fallback.
+- Heartbeat ping/pong for dead connection detection.
+- UDP LAN discovery.
+- Host-to-agent clipboard sync.
+- Local macOS control panel at `http://127.0.0.1:47478/`.
+- Cross-screen file drag preview and file/folder transfer with safe receive paths.
+
+## Build
+
+The Agent targets .NET 8. Use a .NET 8 or later SDK to build it. The app bundle includes its own .NET runtime and targets macOS 12 or later. Packaging requires Xcode Command Line Tools and builds for the current architecture (Intel or Apple silicon).
+
+```bash
+dotnet build ./IPControl.sln
+```
+
+## Run
+
+```bash
+dotnet run --project ./src/IPControl.Agent
+```
+
+For the browser panel, set `IPCONTROL_OPEN_UI=1`. A source run uses the installed .NET runtime and does not build the Swift helpers. If only .NET 10 is installed, you can opt in to runtime roll-forward for this command.
+
+```bash
+DOTNET_ROLL_FORWARD=Major IPCONTROL_OPEN_UI=1 dotnet run --project ./src/IPControl.Agent
+```
+
+## Build and open the app
+
+```bash
+./artifacts/pack-macos.sh
+open "artifacts/mac-agent/IPControl Agent.app"
+```
+
+The app opens a native window with an AppKit toolbar. The toolbar adopts the system appearance on each OS version. Build with the macOS 26 SDK or newer for Liquid Glass on supported systems. Closing the window keeps the Agent running. Use the menu bar item to reopen it or quit.
+
+## Install To Applications
+
+```bash
+./artifacts/install-macos-app.sh
+open "/Applications/IPControl Agent.app"
+```
+
+The macOS Agent exposes a local control panel while it is running:
+
+```text
+http://127.0.0.1:47478/
+```
+
+If the default port is busy, use the URL printed on startup. The panel binds to loopback only.
+
+- Check the sidebar for the local address, connection state and pairing code. Use **运行详情** for diagnostics, TLS status and permission shortcuts.
+- Use **扫描网络** to find devices or **添加设备** to enter a remote address. Use **设置** (⌘,) to configure mouse and keyboard sharing.
+- Drag displays to arrange them. Click a display to change its layout size. Changes are saved on this Mac. The center button between the zoom controls fits all displays in the canvas.
+- Once connected, drop files or folders in **发送文件** or select them with the file picker.
+- Set `IPCONTROL_SHOW_WINDOW=0` to run the packaged app in the background. Set `IPCONTROL_OPEN_UI=1` to use the browser panel instead.
+
+For best results on macOS:
+
+1. Open `System Settings > Privacy & Security > Accessibility`.
+2. Add and enable the terminal app or bundled `IPControl Agent.app`.
+3. If keyboard input is blocked, also enable the app under `Input Monitoring`.
+4. Keep the Agent running while connecting from the Host.
+
+Optional macOS environment variables:
+
+```bash
+export IPCONTROL_UI_PORT=47478
+export IPCONTROL_OPEN_UI=1
+export IPCONTROL_STATUS_ITEM=0
+```
+
+## TLS
+
+Set this on the Agent before starting it:
+
+```bash
+export IPCONTROL_USE_TLS=1
+dotnet run --project ./src/IPControl.Agent
+```
+
+The Host must connect with TLS enabled as well.
+
+## Binary Input Channel
+
+The Agent first completes the existing JSON pairing flow. In the `Hello` packet it reports:
+
+```json
+{
+  "supportsBinaryInput": true,
+  "binaryInputVersion": 2
+}
+```
+
+After the Host has authenticated over JSON, it may open a second TCP connection to the same Agent port and immediately send one of these ASCII magic headers:
+
+```text
+IPCBIN1\n
+IPCONTROL_BINARY_V1\n
+```
+
+The Agent accepts that binary channel only from a remote IP address that has already authenticated through JSON. If the magic header is absent, the connection falls back to the original JSON line protocol.
+
+Binary frames are little-endian and intentionally fixed-width:
+
+| Kind | Payload | Meaning |
+| --- | --- | --- |
+| `1` | `int16 dx`, `int16 dy` | Relative mouse move |
+| `2` | `int32 x`, `int32 y` | Absolute mouse move |
+| `3` | `byte button`, `byte isDown` | Mouse button, where button is `0` left, `1` right, `2` middle |
+| `4` | `int16 wheelDelta` | Mouse wheel delta |
+| `5` | `uint16 windowsVk`, `uint16 windowsScanCode`, `byte isDown` | Keyboard event using Windows VK and ScanCode |
+| `6` | none | Release all modifiers |
+
+## File Transfer
+
+Windows Host can send `FileDragPreviewStart`, `FileDragPreviewMove`, `FileDragPreviewDrop`, and `FileDragPreviewCancel` packets before the existing file transfer packets. The macOS Agent shows an always-on-top edge buffer preview near the closest screen edge to `dropX/dropY`, including a glowing transfer strip and file card, without blocking input injection.
+
+When a transfer is dropped on the primary macOS screen, the Agent saves files to `~/Desktop` and tries to set Finder desktop icon positions near the drop point. If no drop point is available, files are saved under:
+
+```text
+~/Downloads/IPControl Transfers/<device>/<timestamp>/
+```
+
+All received relative paths are normalized and rejected if they are absolute or contain `..`.
+
+## Known Limitations
+
+- macOS key mapping is optimized for common US-layout keys.
+- The browser upload form transfers files and their relative paths. Empty folders are skipped.
