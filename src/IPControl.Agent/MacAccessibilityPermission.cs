@@ -37,5 +37,6 @@ internal static class MacAccessibilityPermission
     }
 
     [DllImport(ApplicationServices)]
+    [return: MarshalAs(UnmanagedType.U1)]
     private static extern bool AXIsProcessTrusted();
 }

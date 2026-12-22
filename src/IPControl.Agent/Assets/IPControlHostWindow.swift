@@ -128,21 +128,32 @@ final class AccessibilityPanel: NSPanel {
 final class HostWindowDelegate: NSObject, NSWindowDelegate, NSToolbarDelegate, NSApplicationDelegate, WKScriptMessageHandler {
     let webView = WKWebView()
     private var guide: AccessibilityPanel?
+    private let guideHandledKey = "IPControlAccessibilityGuideHandled"
+    // v1.0.2 saved the panel frame but had no onboarding flag. Check before window setup.
+    private let hadPanel = UserDefaults.standard.object(forKey: "NSWindow Frame IPControlPanel") != nil
 
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url,
               url.scheme == "http", url.host == "127.0.0.1", url.port == URL(string: urlString)?.port,
               let action = message.body as? String else { return }
+        let defaults = UserDefaults.standard
         switch action {
-        case "show":
-            if guide == nil { guide = AccessibilityPanel(appURL: appURL) }
-            guide?.makeKeyAndOrderFront(nil)
+        case "initial":
+            guard !defaults.bool(forKey: guideHandledKey) else { return }
+            defaults.set(true, forKey: guideHandledKey)
+            guard !hadPanel else { return }
+        case "show": // Explicit sidebar request, even after dismissal.
+            defaults.set(true, forKey: guideHandledKey)
         case "granted":
+            defaults.set(true, forKey: guideHandledKey)
             guide?.close()
+            return
         default:
-            break
+            return
         }
+        if guide == nil { guide = AccessibilityPanel(appURL: appURL) }
+        guide?.makeKeyAndOrderFront(nil)
     }
 
     private let controls = [

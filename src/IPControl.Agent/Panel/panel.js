@@ -336,10 +336,10 @@ function updatePanel(data) {
   text('addresses', (data.Addresses[0] || '127.0.0.1') + ':' + s.Port);
   $('pairing').hidden = !s.PairingToken;
   text('pairingToken', s.PairingToken);
-  // Prompt only on the first snapshot. A dismissed guide stays closed until requested.
+  // Only the native app knows whether onboarding was handled on a previous launch.
   if (accessibilityTrusted === undefined && s.AccessibilityTrusted === false) {
-    accessibilityGuide?.postMessage('show');
-  } else if (accessibilityTrusted === false && s.AccessibilityTrusted) {
+    accessibilityGuide?.postMessage('initial');
+  } else if (accessibilityTrusted !== true && s.AccessibilityTrusted === true) {
     accessibilityGuide?.postMessage('granted');
   }
   accessibilityTrusted = s.AccessibilityTrusted;
