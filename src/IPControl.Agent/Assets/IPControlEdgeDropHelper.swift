@@ -95,6 +95,8 @@ final class EdgeDropView: NSView {
     }
 
     private func filePaths(from pasteboard: NSPasteboard) -> [String] {
+        // A permission-guide drag must never trigger an automatic cross-screen upload.
+        if pasteboard.types?.contains(.init("com.ipcontrol.accessibility-drag")) == true { return [] }
         guard let urls = pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [URL] else {

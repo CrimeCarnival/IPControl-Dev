@@ -72,8 +72,16 @@ function onSubmit(id, action) {
 }
 $('openDetails').onclick = () => openForm('details');
 onSubmit('details', () => {});
+const accessibilityGuide = window.webkit?.messageHandlers?.accessibilityGuide;
+let accessibilityTrusted;
 document.querySelectorAll('[data-system]').forEach(button => {
-  button.onclick = () => request('/open-' + button.dataset.system).catch(error => notice(error.message));
+  button.onclick = () => {
+    if (button.dataset.system === 'accessibility' && accessibilityGuide && !accessibilityTrusted) {
+      accessibilityGuide.postMessage('show');
+      return;
+    }
+    request('/open-' + button.dataset.system).catch(error => notice(error.message));
+  };
 });
 
 let devices = [], outgoingId = '', deviceSignature;
@@ -328,6 +336,13 @@ function updatePanel(data) {
   text('addresses', (data.Addresses[0] || '127.0.0.1') + ':' + s.Port);
   $('pairing').hidden = !s.PairingToken;
   text('pairingToken', s.PairingToken);
+  // Prompt only on the first snapshot. A dismissed guide stays closed until requested.
+  if (accessibilityTrusted === undefined && s.AccessibilityTrusted === false) {
+    accessibilityGuide?.postMessage('show');
+  } else if (accessibilityTrusted === false && s.AccessibilityTrusted) {
+    accessibilityGuide?.postMessage('granted');
+  }
+  accessibilityTrusted = s.AccessibilityTrusted;
   $('permission').querySelector('span').textContent = s.AccessibilityTrusted ? '辅助功能已授权' : '授权辅助功能';
   $('permission').classList.toggle('warn', !s.AccessibilityTrusted);
   text('localIPs', data.Addresses.join('、') || '无局域网地址');

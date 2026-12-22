@@ -87,12 +87,15 @@ If the default port is busy, use the URL printed on startup. The panel binds to 
 - Once connected, drop files or folders in **发送文件** or select them with the file picker.
 - Set `IPCONTROL_SHOW_WINDOW=0` to run the packaged app in the background. Set `IPCONTROL_OPEN_UI=1` to use the browser panel instead.
 
-For best results on macOS:
+### Accessibility setup
 
-1. Open `System Settings > Privacy & Security > Accessibility`.
-2. Add and enable the terminal app or bundled `IPControl Agent.app`.
-3. If keyboard input is blocked, also enable the app under `Input Monitoring`.
-4. Keep the Agent running while connecting from the Host.
+Starting with v1.0.2, the native window shows a guide when the Agent lacks Accessibility permission. This permission lets connected devices operate the Mac's mouse and keyboard. Grant it only on a trusted network.
+
+1. Choose **打开辅助功能设置** in the guide. The guide stays visible beside System Settings.
+2. Enable the running app. If it is missing, drag its icon from the guide into the list or use **+** to add it. **在访达中显示应用** selects the exact running copy in Finder.
+3. The guide closes when the Agent detects permission. Choose **稍后** to dismiss it, then **授权辅助功能** in the sidebar to open it again.
+
+The browser and CLI do not show this native guide. For a terminal launch, grant the terminal app access in `System Settings > Privacy & Security > Accessibility` (macOS 12 uses `System Preferences > Security & Privacy > Privacy`). If keyboard input is blocked, also check `Input Monitoring`.
 
 Optional macOS environment variables:
 

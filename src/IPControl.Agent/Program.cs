@@ -133,7 +133,6 @@ if (!capable || !accessibilityTrusted)
     if (!accessibilityTrusted)
     {
         Console.WriteLine("WARNING: Accessibility permission is not granted. Open System Settings > Privacy & Security > Accessibility and enable this app or terminal.");
-        MacAccessibilityPermission.OpenSettings();
     }
     Console.ResetColor();
     Console.WriteLine();
