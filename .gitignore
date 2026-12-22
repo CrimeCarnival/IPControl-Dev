@@ -1,0 +1,16 @@
+**/.DS_Store
+**/Thumbs.db
+**/.vs/
+**/.vscode/
+**/bin/
+**/obj/
+**/__pycache__/
+*.user
+*.suo
+*.log
+*.pfx
+*.p12
+*.key
+.env
+.env.*
+/.local/

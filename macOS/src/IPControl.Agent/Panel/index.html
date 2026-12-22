@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IPControl</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
+  <script defer src="/transfers.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="display" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M12 17v4m-4 0h8"/></symbol>
+  <symbol id="scan" viewBox="0 0 24 24"><path d="M12 20v-8M8 8a6 6 0 0 0 0 8m8 0a6 6 0 0 0 0-8M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/><circle cx="12" cy="12" r="1"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></symbol>
+  <symbol id="share" viewBox="0 0 24 24"><path d="M7 9H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-2m-5 6V2M7 7l5-5 5 5"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M11 11h1v5h1m-1-9v.3"/></symbol>
+  <symbol id="access" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="7" r="1"/><path d="m6 10 6 1 6-1m-6 1v3m-3 4 3-4 3 4"/></symbol>
+  <symbol id="fit" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/><rect x="8" y="9" width="8" height="6" rx="1"/></symbol>
+</svg>
+<div id="panel">
+  <header>
+    <strong>IPControl</strong>
+    <button id="scanHost"><svg><use href="#scan"/></svg>扫描网络</button>
+    <button id="addDevice"><svg><use href="#plus"/></svg>添加设备</button>
+    <button id="openSettings"><svg><use href="#settings"/></svg>设置</button>
+  </header>
+  <main>
+    <aside>
+      <div class="row identity"><span class="icon"><svg><use href="#display"/></svg></span>
+        <div><strong id="localName">这台 Mac</strong><span id="connection" class="state">正在读取</span></div>
+      </div>
+      <div id="addresses"></div>
+      <div id="pairing" hidden>配对码 <strong id="pairingToken"></strong></div>
+      <h2>局域网设备 <span id="count"></span></h2>
+      <div id="deviceList"></div>
+      <div class="side-actions">
+        <button id="permission" data-system="accessibility"><svg><use href="#access"/></svg><span>辅助功能</span></button>
+        <button id="openDetails"><svg><use href="#info"/></svg>运行详情</button>
+      </div>
+    </aside>
+    <article>
+      <div class="row heading">
+        <h1>屏幕排列</h1>
+        <div class="zoom">
+          <button id="zoomOut" aria-label="缩小" title="缩小">−</button>
+          <button id="fitView" aria-label="显示全部屏幕" title="显示全部屏幕"><svg><use href="#fit"/></svg></button>
+          <button id="zoomIn" aria-label="放大" title="放大"><svg><use href="#plus"/></svg></button>
+        </div>
+      </div>
+      <div id="screenCanvas" aria-label="屏幕排列画布"></div>
+      <div class="row hint"><span>拖移屏幕调整位置，点按可编辑尺寸</span><span id="saveStatus"></span></div>
+      <section id="dropzone" class="row">
+        <svg><use href="#share"/></svg>
+        <div><strong>发送文件</strong><small id="fileTransfer" role="status">连接设备后可拖入文件或文件夹</small></div>
+        <button id="pickFiles" disabled>选择文件</button>
+        <button id="pickFolder" disabled>选择文件夹</button>
+        <input id="fileInput" type="file" multiple hidden>
+        <input id="folderInput" type="file" webkitdirectory multiple hidden>
+      </section>
+    </article>
+  </main>
+</div>
+<div id="backdrop" hidden>
+  <form id="connectForm" role="dialog" aria-modal="true" aria-labelledby="connectTitle" hidden>
+    <h2 id="connectTitle">添加设备</h2>
+    <label>设备地址<input id="manualHost" placeholder="IP 地址或主机名" required maxlength="253" autocomplete="off"></label>
+    <label>端口<input id="manualPort" type="number" required min="1" max="65535" value="47477"></label>
+    <footer><button type="button">取消</button><button class="primary">连接</button></footer>
+  </form>
+  <form id="settingsForm" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
+    <h2 id="settingsTitle">键鼠共享</h2>
+    <label>共享鼠标<input id="mouseSharingEnabled" type="checkbox" role="switch"></label>
+    <label>共享键盘<input id="keyboardSharingEnabled" type="checkbox" role="switch"></label>
+    <label>仅用键盘控制目标设备<input id="keyboardOnlyEnabled" type="checkbox" role="switch"></label>
+    <label>键盘目标<select id="keyboardTargetDevice"></select></label>
+    <footer><button type="button">取消</button><button class="primary">保存</button></footer>
+  </form>
+  <form id="screenForm" role="dialog" aria-modal="true" aria-labelledby="screenTitle" hidden>
+    <h2 id="screenTitle">编辑屏幕</h2>
+    <label>布局尺寸<select id="preset"><option value="">自定义</option><option>1280 × 720</option><option>1366 × 768</option><option>1600 × 900</option><option>1920 × 1080</option><option>2560 × 1440</option></select></label>
+    <label>宽度（像素）<input id="customWidth" type="number" min="320" max="65535" required></label>
+    <label>高度（像素）<input id="customHeight" type="number" min="240" max="65535" required></label>
+    <footer><button type="button" id="deleteScreen">移除屏幕</button><button type="button">取消</button><button class="primary">应用</button></footer>
+  </form>
+  <form id="details" role="dialog" aria-modal="true" aria-labelledby="detailsTitle" hidden>
+    <h2 id="detailsTitle">运行详情</h2>
+    <dl>
+      <dt>本机地址</dt><dd id="localIPs"></dd>
+      <dt>接入设备</dt><dd id="remoteHost"></dd>
+      <dt>接收端 TLS</dt><dd id="tls"></dd>
+      <dt>接收包数</dt><dd id="packets"></dd>
+      <dt>输入注入器</dt><dd id="injector"></dd>
+      <dt>连接状态</dt><dd id="hostStatus"></dd>
+      <dt>文件传输</dt><dd id="transferLog"></dd>
+      <dt>剪贴板</dt><dd id="clipboard"></dd>
+      <dt>诊断</dt><dd id="diagnostics"></dd>
+      <dt>最近错误</dt><dd id="lastError"></dd>
+    </dl>
+    <footer><button type="button" data-system="accessibility">辅助功能</button><button type="button" data-system="input-monitoring">输入监控</button><button class="primary">完成</button></footer>
+  </form>
+</div>
+<div id="notice" role="status" hidden></div>
+</body>
+</html>

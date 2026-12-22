@@ -1,0 +1,11 @@
+.vs/
+.vscode/
+bin/
+obj/
+artifacts/mac-agent/*
+!artifacts/mac-agent/com.ipcontrol.agent.plist
+*.app/
+*.user
+*.suo
+*.log
+.DS_Store
