@@ -48,6 +48,7 @@ internal sealed class MacStatusBarBridge : IDisposable
             _helper = Process.Start(new ProcessStartInfo(helperPath)
             {
                 UseShellExecute = false,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = false,
                 CreateNoWindow = true,

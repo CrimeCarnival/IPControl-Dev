@@ -191,4 +191,9 @@ app.finishLaunching()
 let manager = EdgeDropManager()
 manager.start()
 
+// The Agent owns the writing end. EOF also covers crashes and forced quits.
+DispatchQueue.global(qos: .utility).async {
+    while readLine() != nil {}
+    DispatchQueue.main.async { app.terminate(nil) }
+}
 app.run()

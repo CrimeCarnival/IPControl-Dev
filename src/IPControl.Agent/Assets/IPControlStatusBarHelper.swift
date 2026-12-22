@@ -128,4 +128,9 @@ app.finishLaunching()
 let urlString = CommandLine.arguments.dropFirst().first ?? "http://127.0.0.1:47478/status.json"
 let controller = StatusBarController(statusUrl: URL(string: urlString)!)
 _ = controller
+// The Agent owns the writing end. EOF also covers crashes and forced quits.
+DispatchQueue.global(qos: .utility).async {
+    while readLine() != nil {}
+    DispatchQueue.main.async { app.terminate(nil) }
+}
 app.run()

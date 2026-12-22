@@ -6,10 +6,34 @@ using System.Security.Cryptography;
 using IPControl.Agent;
 using IPControl.Shared;
 
+// Take the lock before creating any helpers, updating layout or requesting permissions.
+// Keep its handle alive across awaits. The OS releases it even after a crash.
+using var instance = AcquireInstanceLock();
+if (instance is null) return;
+
+int port = args.Length > 0 && int.TryParse(args[0], out int parsedPort) ? parsedPort : 47477;
+if (port is < 1 or > 65535)
+{
+    Console.Error.WriteLine($"Invalid IPControl port: {port}");
+    Environment.ExitCode = 1;
+    return;
+}
+
+using TcpListener listener = new(IPAddress.Any, port);
+try
+{
+    listener.Start();
+}
+catch (SocketException ex)
+{
+    Console.Error.WriteLine($"Cannot listen on 0.0.0.0:{port}: {ex.Message}");
+    Environment.ExitCode = 1;
+    return;
+}
+
 GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
 ThreadPool.SetMinThreads(16, 16);
 
-int port = args.Length > 0 && int.TryParse(args[0], out int parsedPort) ? parsedPort : 47477;
 bool useTls = Environment.GetEnvironmentVariable("IPCONTROL_USE_TLS") == "1";
 InputDiagnostics diagnostics = new();
 diagnostics.Start();
@@ -123,8 +147,10 @@ MacAgentControlPanel? controlPanel = MacAgentControlPanel.TryStart(status, fileT
 if (controlPanel is not null)
 {
     Console.WriteLine($"macOS control panel: {controlPanel.Url}");
+    int quitting = 0;
     void QuitAll()
     {
+        if (Interlocked.Exchange(ref quitting, 1) != 0) return;
         try { statusBarBridge?.Dispose(); } catch { }
         try { hostWindow?.Dispose(); } catch { }
         try { edgeFileDropBridge.Dispose(); } catch { }
@@ -203,21 +229,6 @@ _ = DiscoveryService.AdvertiseAsync(
     identity.Capabilities,
     discoveryCts.Token);
 Console.WriteLine($"Broadcasting presence on LAN for auto-discovery ({screenWidth} x {screenHeight}).");
-
-TcpListener listener = new(IPAddress.Any, port);
-try
-{
-    listener.Start();
-}
-catch (SocketException ex) when (OperatingSystem.IsMacOS())
-{
-    status.SetError($"Cannot listen on 0.0.0.0:{port}: {ex.Message}");
-    Console.ForegroundColor = ConsoleColor.Red;
-    Console.Error.WriteLine($"ERROR: Cannot listen on 0.0.0.0:{port}: {ex.Message}");
-    Console.ResetColor();
-    Console.Error.WriteLine("On macOS, check whether another IPControl Agent is already running or whether the app is allowed to accept local network connections.");
-    return;
-}
 
 Task acceptLoopTask = Task.Run(AcceptLoopAsync);
 await acceptLoopTask.ConfigureAwait(false);
@@ -454,6 +465,25 @@ async Task AcceptLoopAsync()
                 await protocol.DisposeAsync().ConfigureAwait(false);
             }
         });
+    }
+}
+
+static FileStream? AcquireInstanceLock()
+{
+    try
+    {
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Library", "Application Support", "IPControl");
+        Directory.CreateDirectory(directory);
+        // Never unlink a live lock file. All copies and ports must share one inode.
+        return File.Open(Path.Combine(directory, "agent.lock"), FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"IPControl 已在运行或无法获取实例锁，已取消启动。{ex.Message}");
+        Environment.ExitCode = 1;
+        return null;
     }
 }
 

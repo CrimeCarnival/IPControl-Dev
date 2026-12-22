@@ -307,6 +307,8 @@ DispatchQueue.global(qos: .userInitiated).async {
             deactivateRemoteCursor()
         }
     }
+    // The existing atexit handler restores the cursor when the Agent disappears.
+    DispatchQueue.main.async { exit(0) }
 }
 
 let eventTypes: [CGEventType] = [

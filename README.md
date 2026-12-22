@@ -50,6 +50,22 @@ open "artifacts/mac-agent/IPControl Agent.app"
 
 The app opens a native window with an AppKit toolbar. The toolbar adopts the system appearance on each OS version. Build with the macOS 26 SDK or newer for Liquid Glass on supported systems. Closing the window keeps the Agent running. Use the menu bar item to reopen it or quit.
 
+### Single instance
+
+Starting with v1.0.1, the app and CLI share a per-user lock at `~/Library/Application Support/IPControl/agent.lock`, even when launched from different directories or with different TCP ports. A second launch exits before starting any helpers. To switch builds, quit from the menu bar or stop the CLI with Control-C first.
+
+The lock file may remain after exit. macOS releases the lock when the process ends. Leave the file in place. Older builds do not participate in this lock.
+
+### Local version history
+
+The local `main` branch tracks source, UI assets, scripts and documentation. Build output and local settings stay outside Git. The initial tags are `v1.0.0` (baseline) and `v1.0.1` (single instance). To inspect releases or open the baseline in a separate directory without changing the active checkout, use:
+
+```bash
+git log --oneline --decorate --all
+git diff --stat v1.0.0 v1.0.1
+git worktree add --detach ../IPControl-v1.0.0 v1.0.0
+```
+
 ## Install To Applications
 
 ```bash
