@@ -16,10 +16,122 @@ struct HostInputEvent: Encodable {
     let wheelDelta: Int
 }
 
+final class CursorSurface: NSView {
+    let blank = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true },
+                         hotSpot: .zero)
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: blank)
+    }
+}
+
+final class CursorAnchor {
+    private let panel: NSPanel
+    private let surface: CursorSurface
+    private var anchor: CGPoint?
+    private var timer: DispatchSourceTimer?
+    private var corrections = 0
+    private var filtered = 0
+    private var moves = 0
+    private var captureAt: TimeInterval = 0
+    private var warpDelta = CGPoint.zero
+    private var warpTime: TimeInterval = 0
+
+    init() {
+        let bounds = NSRect(x: 0, y: 0, width: 160, height: 160)
+        surface = CursorSurface(frame: bounds)
+        panel = NSPanel(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.contentView = surface
+    }
+
+    func start(at entry: CGPoint) {
+        guard anchor == nil, let screen = NSScreen.screens.first else { return }
+        let frame = primaryFrame()
+        let point = CGEvent(source: nil)?.location ?? entry
+        let origin = frame.contains(point) ? point : entry
+        anchor = origin
+        corrections = 0
+        filtered = 0
+        moves = 0
+        warpDelta = .zero
+        captureAt = ProcessInfo.processInfo.systemUptime
+        panel.setFrameOrigin(NSPoint(x: screen.frame.minX + origin.x - panel.frame.width / 2,
+                                     y: screen.frame.maxY - origin.y - panel.frame.height / 2))
+        panel.orderFrontRegardless()
+        panel.invalidateCursorRects(for: surface)
+        surface.blank.set()
+        let check = DispatchSource.makeTimerSource(queue: .main)
+        check.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8))
+        check.setEventHandler { [weak self] in self?.correctDrift() }
+        timer = check
+        check.resume()
+    }
+
+    private func correctDrift() {
+        guard let anchor = anchor, let point = CGEvent(source: nil)?.location else { return }
+        let displacement = CGPoint(x: anchor.x - point.x, y: anchor.y - point.y)
+        guard abs(displacement.x) > 1 || abs(displacement.y) > 1 else { return }
+        if CGWarpMouseCursorPosition(anchor) == .success {
+            warpDelta = displacement
+            warpTime = ProcessInfo.processInfo.systemUptime
+            corrections += 1
+        }
+    }
+
+    func motion(_ event: CGEvent, edge: String) -> (Int, Int) {
+        var deltaX = Int(event.getIntegerValueField(.mouseEventDeltaX))
+        var deltaY = Int(event.getIntegerValueField(.mouseEventDeltaY))
+        let now = ProcessInfo.processInfo.systemUptime
+        if warpDelta != .zero && now - warpTime < 0.12 {
+            let physicalX = Int(event.getDoubleValueField(.eventUnacceleratedPointerMovementX).rounded())
+            let physicalY = Int(event.getDoubleValueField(.eventUnacceleratedPointerMovementY).rounded())
+            if physicalX != 0 || physicalY != 0 {
+                deltaX = physicalX
+                deltaY = physicalY
+            } else if abs(Double(deltaX) - warpDelta.x) <= 2 && abs(Double(deltaY) - warpDelta.y) <= 2 {
+                deltaX = 0
+                deltaY = 0
+            }
+            warpDelta = .zero
+            filtered += 1
+        }
+        if anchor == nil || now - captureAt < 0.12 {
+            switch edge {
+            case "left": deltaX = min(0, deltaX)
+            case "right": deltaX = max(0, deltaX)
+            case "top": deltaY = min(0, deltaY)
+            case "bottom": deltaY = max(0, deltaY)
+            default: break
+            }
+        }
+        if deltaX != 0 || deltaY != 0 { moves += 1 }
+        return (deltaX, deltaY)
+    }
+
+    func stop() {
+        guard anchor != nil else { return }
+        timer?.cancel()
+        timer = nil
+        anchor = nil
+        panel.orderOut(nil)
+        NSCursor.arrow.set()
+        log("Cursor anchor released: moves=\(moves) corrections=\(corrections) filtered=\(filtered)")
+    }
+}
+
 final class HostInputState {
     var remoteActive = false
-    var lastPoint: CGPoint?
-    var lastEnterAt = Date.distantPast
+    var cursorDetached = false
+    var keyboardAvailable = false
+    var lastConfigureAt = Date.distantPast
+    var cooldownUntil = Date.distantPast
     var enterPoint: CGPoint?
     var edge = "none"
     var edgeMin = 0.0
@@ -29,9 +141,12 @@ final class HostInputState {
     var keyboardSharingEnabled = true
     var keyboardOnlyEnabled = false
     var lastLocalActivityAt = Date.distantPast
-    var suppressMouseUntil = Date.distantPast
 }
 
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+app.finishLaunching()
+let cursorAnchor = CursorAnchor()
 let state = HostInputState()
 let ipControlInjectedEventMarker: Int64 = 0x49504354
 var signalSources: [DispatchSourceSignal] = []
@@ -57,14 +172,20 @@ func log(_ message: String) {
 }
 
 func restoreLocalCursor(_ reason: String) {
-    CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+    guard state.remoteActive || state.cursorHidden || state.cursorDetached else { return }
+    state.remoteActive = false
+    cursorAnchor.stop()
+    if state.cursorDetached {
+        CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        state.cursorDetached = false
+    }
+    if let point = state.enterPoint { CGWarpMouseCursorPosition(point) }
     if state.cursorHidden {
         CGDisplayShowCursor(CGMainDisplayID())
         state.cursorHidden = false
     }
-    state.remoteActive = false
     state.enterPoint = nil
-    state.suppressMouseUntil = Date.distantPast
+    state.cooldownUntil = Date().addingTimeInterval(0.18)
     log("Restored local cursor: \(reason)")
 }
 
@@ -86,12 +207,11 @@ func installShutdownRecovery() {
 }
 
 func primaryFrame() -> CGRect {
-    return NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    CGDisplayBounds(CGMainDisplayID())
 }
 
 func screenY(_ point: CGPoint) -> Double {
-    let frame = primaryFrame()
-    return Double(frame.maxY - point.y)
+    Double(point.y)
 }
 
 func buttonName(_ type: CGEventType) -> String {
@@ -112,51 +232,43 @@ func edgeProgress(_ point: CGPoint, frame: CGRect, edge: String) -> Double {
     return max(0, min(1, Double(point.x - frame.minX) / Double(frame.width)))
 }
 
-func isAtConfiguredEdge(_ point: CGPoint, frame: CGRect) -> Bool {
+func isAtConfiguredEdge(_ point: CGPoint, frame: CGRect, event: CGEvent) -> Bool {
+    guard frame.contains(point) else { return false }
+    let deltaX = event.getIntegerValueField(.mouseEventDeltaX)
+    let deltaY = event.getIntegerValueField(.mouseEventDeltaY)
     let progress = edgeProgress(point, frame: frame, edge: state.edge)
     guard progress >= state.edgeMin && progress <= state.edgeMax else { return false }
     switch state.edge {
-    case "left": return point.x <= frame.minX + 2
-    case "right": return point.x >= frame.maxX - 2
-    case "top": return screenY(point) <= 2
-    case "bottom": return screenY(point) >= Double(frame.height - 2)
+    case "left": return point.x <= frame.minX + 2 && deltaX < 0
+    case "right": return point.x >= frame.maxX - 2 && deltaX > 0
+    case "top": return point.y <= frame.minY + 2 && deltaY < 0
+    case "bottom": return point.y >= frame.maxY - 2 && deltaY > 0
     default: return false
     }
 }
 
 func anchorPoint(_ point: CGPoint, frame: CGRect, edge: String) -> CGPoint {
     switch edge {
-    case "left": return CGPoint(x: frame.minX + 4, y: point.y)
-    case "right": return CGPoint(x: frame.maxX - 4, y: point.y)
-    case "top": return CGPoint(x: point.x, y: frame.maxY - 4)
-    case "bottom": return CGPoint(x: point.x, y: frame.minY + 4)
+    case "left": return CGPoint(x: frame.minX + 8, y: point.y)
+    case "right": return CGPoint(x: frame.maxX - 8, y: point.y)
+    case "top": return CGPoint(x: point.x, y: frame.minY + 8)
+    case "bottom": return CGPoint(x: point.x, y: frame.maxY - 8)
     default: return point
     }
 }
 
-func activateRemoteCursor(at point: CGPoint) {
-    state.remoteActive = true
-    state.enterPoint = point
-    CGWarpMouseCursorPosition(point)
-    state.suppressMouseUntil = Date().addingTimeInterval(0.05)
-    state.lastPoint = point
+func captureRemoteCursor() {
+    guard state.remoteActive, let entry = state.enterPoint,
+          !state.cursorHidden, !state.cursorDetached else { return }
+    state.cursorDetached = CGAssociateMouseAndMouseCursorPosition(boolean_t(0)) == .success
+    cursorAnchor.start(at: entry)
+    state.cursorHidden = CGDisplayHideCursor(CGMainDisplayID()) == .success
+    log("Remote cursor captured: hidden=\(state.cursorHidden) detached=\(state.cursorDetached)")
 }
 
-func deactivateRemoteCursor() {
-    guard state.remoteActive || state.cursorHidden else { return }
-    state.remoteActive = false
-    let frame = primaryFrame()
-    let point = state.enterPoint ?? CGPoint(x: frame.maxX - 4, y: frame.midY)
-    CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
-    CGWarpMouseCursorPosition(point)
-    if state.cursorHidden {
-        CGDisplayShowCursor(CGMainDisplayID())
-        state.cursorHidden = false
-    }
-    state.lastPoint = point
-    state.enterPoint = nil
-    state.lastEnterAt = Date.distantPast
-    state.suppressMouseUntil = Date.distantPast
+func cancelRemoteControl(_ reason: String) {
+    restoreLocalCursor(reason)
+    send(HostInputEvent(kind: "cancel", edge: state.edge, x: 0, y: 0, deltaX: 0, deltaY: 0, button: "", isDown: false, keyCode: 0, wheelDelta: 0))
 }
 
 installShutdownRecovery()
@@ -193,30 +305,29 @@ func sendKeyboardEvent(_ type: CGEventType, event: CGEvent, point: CGPoint) {
 }
 
 let callback: CGEventTapCallBack = { _, type, event, userInfo in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        restoreLocalCursor("event tap disabled")
+        exit(1)
+    }
     if event.getIntegerValueField(.eventSourceUserData) == ipControlInjectedEventMarker {
         return Unmanaged.passUnretained(event)
     }
 
     let point = event.location
     let frame = primaryFrame()
-    let previous = state.lastPoint ?? point
-    let pointDx = Int(round(point.x - previous.x))
-    let pointDy = Int(round(point.y - previous.y))
-    state.lastPoint = point
-
-    if state.remoteActive,
-       (type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged),
-       Date() < state.suppressMouseUntil {
+    if state.remoteActive && type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 51 &&
+        event.flags.contains([.maskControl, .maskAlternate]) {
+        cancelRemoteControl("local shortcut")
         return nil
     }
 
     if !state.remoteActive,
        (type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged),
        state.mouseSharingEnabled,
-       isAtConfiguredEdge(point, frame: frame),
-       Date().timeIntervalSince(state.lastEnterAt) > 0.8 {
-        state.lastEnterAt = Date()
-        activateRemoteCursor(at: anchorPoint(point, frame: frame, edge: state.edge))
+       Date() >= state.cooldownUntil,
+       isAtConfiguredEdge(point, frame: frame, event: event) {
+        state.remoteActive = true
+        state.enterPoint = anchorPoint(point, frame: frame, edge: state.edge)
         send(HostInputEvent(kind: "enter", edge: state.edge, x: Double(point.x), y: screenY(point), deltaX: 0, deltaY: 0, button: "", isDown: false, keyCode: 0, wheelDelta: 0))
         return nil
     }
@@ -243,10 +354,8 @@ let callback: CGEventTapCallBack = { _, type, event, userInfo in
         if !state.mouseSharingEnabled {
             return Unmanaged.passUnretained(event)
         }
-        let rawDx = Int(event.getIntegerValueField(.mouseEventDeltaX))
-        let rawDy = Int(event.getIntegerValueField(.mouseEventDeltaY))
-        let dx = rawDx == 0 ? pointDx : rawDx
-        let dy = rawDy == 0 ? pointDy : rawDy
+        let (dx, dy) = cursorAnchor.motion(event, edge: state.edge)
+        if dx == 0 && dy == 0 { return nil }
         send(HostInputEvent(kind: "mouse", edge: state.edge, x: Double(point.x), y: screenY(point), deltaX: dx, deltaY: dy, button: "", isDown: false, keyCode: 0, wheelDelta: 0))
         return nil
     case .leftMouseDown, .rightMouseDown, .otherMouseDown:
@@ -285,30 +394,55 @@ let callback: CGEventTapCallBack = { _, type, event, userInfo in
     }
 }
 
+func handleCommand(_ command: String) {
+    let parts = command.split(separator: " ")
+    if parts.count == 4 && parts[0] == "configure" {
+        state.lastConfigureAt = Date()
+        if state.remoteActive && state.edge != parts[1] { cancelRemoteControl("edge changed") }
+        state.edge = String(parts[1])
+        state.edgeMin = Double(parts[2]) ?? 0
+        state.edgeMax = Double(parts[3]) ?? 1
+    } else if parts.count == 4 && parts[0] == "sharing" {
+        state.mouseSharingEnabled = parts[1] == "1"
+        state.keyboardSharingEnabled = state.keyboardAvailable && parts[2] == "1"
+        state.keyboardOnlyEnabled = parts[3] == "1"
+        if !state.mouseSharingEnabled && state.remoteActive { cancelRemoteControl("sharing disabled") }
+    } else if command == "capture" {
+        captureRemoteCursor()
+    } else if command == "leave" {
+        restoreLocalCursor("leave")
+    }
+}
+
 DispatchQueue.global(qos: .userInitiated).async {
     while let line = readLine() {
         let command = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = command.split(separator: " ")
-        if parts.count == 4 && parts[0] == "configure" {
-            state.edge = String(parts[1])
-            state.edgeMin = Double(parts[2]) ?? 0
-            state.edgeMax = Double(parts[3]) ?? 1
-            if state.edge == "none" {
-                deactivateRemoteCursor()
-            }
-        } else if parts.count == 4 && parts[0] == "sharing" {
-            state.mouseSharingEnabled = parts[1] == "1"
-            state.keyboardSharingEnabled = parts[2] == "1"
-            state.keyboardOnlyEnabled = parts[3] == "1"
-            if !state.mouseSharingEnabled {
-                deactivateRemoteCursor()
-            }
-        } else if command == "leave" {
-            deactivateRemoteCursor()
-        }
+        DispatchQueue.main.async { handleCommand(command) }
     }
-    // The existing atexit handler restores the cursor when the Agent disappears.
     DispatchQueue.main.async { exit(0) }
+}
+
+let watchdog = DispatchSource.makeTimerSource(queue: .main)
+watchdog.schedule(deadline: .now() + 1, repeating: 1)
+watchdog.setEventHandler {
+    if Date().timeIntervalSince(state.lastConfigureAt) > 6 {
+        state.edge = "none"
+        state.keyboardOnlyEnabled = false
+        if state.remoteActive { cancelRemoteControl("agent timeout") }
+    }
+}
+watchdog.resume()
+
+func hasKeyboardEvents() -> Bool {
+    var count: UInt32 = 0
+    guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return false }
+    var taps = [CGEventTapInformation](repeating: CGEventTapInformation(), count: Int(count))
+    let capacity = count
+    guard CGGetEventTapList(capacity, &taps, &count) == .success else { return false }
+    let keys = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+    return taps.prefix(Int(count)).contains { tap in
+        tap.tappingProcess == getpid() && tap.enabled && tap.eventsOfInterest & keys == keys
+    }
 }
 
 let eventTypes: [CGEventType] = [
@@ -344,11 +478,16 @@ guard let tap = CGEvent.tapCreate(
     exit(1)
 }
 
-log("Host input helper started")
 CFMachPortSetInvalidationCallBack(tap) { _, _ in
     restoreLocalCursor("event tap invalidated")
+    exit(1)
 }
 let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
 CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
 CGEvent.tapEnable(tap: tap, enable: true)
-CFRunLoopRun()
+guard CGEvent.tapIsEnabled(tap: tap) else { exit(1) }
+state.keyboardAvailable = hasKeyboardEvents()
+state.keyboardSharingEnabled = state.keyboardAvailable
+log("Host input helper started: keyboard=\(state.keyboardAvailable)")
+FileHandle.standardOutput.write(Data((state.keyboardAvailable ? "ready\n" : "mouse-only\n").utf8))
+app.run()

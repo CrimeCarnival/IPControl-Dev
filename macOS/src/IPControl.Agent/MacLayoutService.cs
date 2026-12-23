@@ -122,6 +122,17 @@ internal sealed class MacLayoutService
             bool keepAutoSnapped = existing is not null &&
                 Math.Abs(existing.X - defaultX) <= 80 &&
                 Math.Abs(existing.Y - defaultY) <= 80;
+            int remoteWidth = width > 1 ? width : Math.Max(existing?.PhysicalWidth ?? existing?.Width ?? 1920, 1);
+            int remoteHeight = height > 1 ? height : Math.Max(existing?.PhysicalHeight ?? existing?.Height ?? 1080, 1);
+            int positionX = useDefaultPlacement || keepAutoSnapped ? defaultX : existing!.X;
+            int positionY = useDefaultPlacement || keepAutoSnapped ? defaultY : existing!.Y;
+            if (existing is { IsDeleted: false } && _screens.TryGetValue(_identity.DeviceId, out var local))
+            {
+                if (existing.X + existing.Width == local.X && existing.Y < local.Y + local.Height && existing.Y + existing.Height > local.Y)
+                    positionX = local.X - remoteWidth;
+                if (existing.Y + existing.Height == local.Y && existing.X < local.X + local.Width && existing.X + existing.Width > local.X)
+                    positionY = local.Y - remoteHeight;
+            }
             block = (existing ?? new ScreenLayoutBlock
             {
                 Id = deviceId,
@@ -131,14 +142,14 @@ internal sealed class MacLayoutService
             }) with
             {
                 Id = deviceId,
-                X = useDefaultPlacement || keepAutoSnapped ? defaultX : existing!.X,
-                Y = useDefaultPlacement || keepAutoSnapped ? defaultY : existing!.Y,
+                X = positionX,
+                Y = positionY,
                 DeviceIndex = existing?.DeviceIndex > 0 ? existing.DeviceIndex : index,
                 Name = name,
-                Width = width > 1 ? width : Math.Max(existing?.PhysicalWidth ?? existing?.Width ?? 1920, 1),
-                Height = height > 1 ? height : Math.Max(existing?.PhysicalHeight ?? existing?.Height ?? 1080, 1),
-                PhysicalWidth = Math.Max(width, existing?.PhysicalWidth ?? 1),
-                PhysicalHeight = Math.Max(height, existing?.PhysicalHeight ?? 1),
+                Width = remoteWidth,
+                Height = remoteHeight,
+                PhysicalWidth = remoteWidth,
+                PhysicalHeight = remoteHeight,
                 IsLocal = false,
                 IsDeleted = reviveDeleted ? false : existing?.IsDeleted ?? false,
                 Endpoint = endpoint

@@ -343,8 +343,12 @@ function updatePanel(data) {
     accessibilityGuide?.postMessage('granted');
   }
   accessibilityTrusted = s.AccessibilityTrusted;
-  $('permission').querySelector('span').textContent = s.AccessibilityTrusted ? '辅助功能已授权' : '授权辅助功能';
-  $('permission').classList.toggle('warn', !s.AccessibilityTrusted);
+  const helperPending = s.AccessibilityTrusted && s.InputHelperReady === false;
+  $('permission').querySelector('span').textContent = !s.AccessibilityTrusted ? '授权辅助功能'
+    : helperPending ? '输入助手未就绪' : '辅助功能已授权';
+  $('permission').classList.toggle('warn', !s.AccessibilityTrusted || helperPending);
+  $('permission').title = s.InputHelperMessage || '';
+  text('inputHelper', s.InputHelperMessage || '未知');
   text('localIPs', data.Addresses.join('、') || '无局域网地址');
   text('remoteHost', s.RemoteEndpoint || '无');
   text('tls', s.UseTls ? '开启' : '关闭');

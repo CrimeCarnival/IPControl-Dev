@@ -314,6 +314,7 @@ public partial class Form1
                 Kind = InputPacketKind.MouseMove, X = _remoteCursor.X, Y = _remoteCursor.Y, IsAbsolute = true
             }, request.Session));
         }
+        HostLogger.Info($"Mouse control active: session={ShortId(request.ControlSessionId)}, returnEdge={request.ReturnEdge}, size={request.Remote.InputWidth()}x{request.Remote.InputHeight()}.");
         UpdateStatus(string.IsNullOrEmpty(request.ControlSessionId)
             ? $"正在控制 {request.Remote.Name}（兼容模式）" : $"正在控制 {request.Remote.Name}");
     }
@@ -680,6 +681,8 @@ public partial class Form1
                 if (!string.IsNullOrEmpty(_localControlSessionId))
                     session.Enqueue(WithLocalControl(new InputPacket { Kind = InputPacketKind.ControlRelease }, session));
             }
+            if (_activeRemote is not null)
+                HostLogger.Info($"Mouse control ended: session={ShortId(_localControlSessionId)}, edgeReturn={setCursorTo.HasValue}.");
             _activeRemote = null;
             _activeLocal = null;
             _keyboardSession = null;

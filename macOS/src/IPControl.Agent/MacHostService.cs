@@ -347,9 +347,11 @@ internal sealed class MacHostService : IAsyncDisposable
         ScreenLayoutBlock? packetBlock = packet.LayoutNodes
             .Concat(packet.LayoutScreens)
             .FirstOrDefault(block => block.DeviceId == packet.DeviceId);
-        int width = packetBlock?.PhysicalWidth > 0 ? packetBlock.PhysicalWidth :
+        int width = packet.ScreenWidth > 1 ? packet.ScreenWidth :
+            packetBlock?.PhysicalWidth > 0 ? packetBlock.PhysicalWidth :
             packetBlock?.Width > 0 ? packetBlock.Width : 1920;
-        int height = packetBlock?.PhysicalHeight > 0 ? packetBlock.PhysicalHeight :
+        int height = packet.ScreenHeight > 1 ? packet.ScreenHeight :
+            packetBlock?.PhysicalHeight > 0 ? packetBlock.PhysicalHeight :
             packetBlock?.Height > 0 ? packetBlock.Height : 1080;
         ScreenLayoutBlock block = _layout.UpsertRemoteFromHello(
             packet,
@@ -446,23 +448,26 @@ internal sealed class MacHostService : IAsyncDisposable
         }
     }
 
-    public (int X, int Y, int Width, int Height) MoveRemotePointer(int deltaX, int deltaY, double fallbackY)
+    public (int X, int Y, bool Returned) MoveRemotePointer(int deltaX, int deltaY, string edge)
     {
-        HostDeviceState? device = ConnectedDevice;
-        if (device is null)
-        {
-            return (0, 0, 0, 0);
-        }
-
         lock (_sync)
         {
-            if (_remoteY <= 0)
+            if (ConnectedDevice is not { Connected: true, Width: > 0, Height: > 0 } device)
+                return (0, 0, true);
+
+            int nextX = _remoteX + deltaX;
+            int nextY = _remoteY + deltaY;
+            bool returned = edge switch
             {
-                _remoteY = (int)Math.Clamp(fallbackY, 0, Math.Max(device.Height - 1, 0));
-            }
-            _remoteX = Math.Clamp(_remoteX + deltaX, -64, Math.Max(device.Width + 63, 0));
-            _remoteY = Math.Clamp(_remoteY + deltaY, -64, Math.Max(device.Height + 63, 0));
-            return (_remoteX, _remoteY, device.Width, device.Height);
+                "left" => deltaX > 0 && nextX >= device.Width,
+                "right" => deltaX < 0 && nextX < 0,
+                "top" => deltaY > 0 && nextY >= device.Height,
+                "bottom" => deltaY < 0 && nextY < 0,
+                _ => true
+            };
+            _remoteX = Math.Clamp(nextX, 0, device.Width - 1);
+            _remoteY = Math.Clamp(nextY, 0, device.Height - 1);
+            return (_remoteX, _remoteY, returned);
         }
     }
 

@@ -43,6 +43,10 @@ DOTNET_ROLL_FORWARD=Major IPCONTROL_OPEN_UI=1 dotnet run --project ./src/IPContr
 
 ## Build and open the app
 
+Starting with 1.0.4, packaging uses the unique valid Apple Development identity in the Mac user's keychain, or the identity selected by `IPCONTROL_SIGN_IDENTITY`. Run from a local Terminal if Keychain requires confirmation. Helpers are signed before the app. A signing failure stops installation instead of silently switching to ad hoc signing. For temporary builds only, explicitly set `IPCONTROL_SIGN_IDENTITY=-`; do not install these over a trusted build.
+
+When migrating from an ad hoc build, quit the old copy, launch the installed app and check **Privacy & Security → Accessibility**. If the old entry is checked but the running app still reports no access, remove the stale entry, add the installed app again, enable it and relaunch. Check **Input Monitoring** separately if the input helper fails. **运行详情 → 控制端输入助手** shows whether the helper actually enabled its event tap.
+
 ```bash
 ./artifacts/pack-macos.sh
 open "artifacts/mac-agent/IPControl Agent.app"

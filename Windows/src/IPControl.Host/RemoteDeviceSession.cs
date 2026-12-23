@@ -420,6 +420,14 @@ internal sealed class RemoteDeviceSession : IAsyncDisposable
                     NotifyState(SessionState.WaitingAuth);
                 }
                 else if (State != SessionState.Active) continue;
+                else if (_acceptedInbound && !_helloReceived && packet.Kind == InputPacketKind.Hello &&
+                         !string.IsNullOrWhiteSpace(packet.DeviceId) &&
+                         (string.IsNullOrWhiteSpace(RemoteDeviceId) || RemoteDeviceId == packet.DeviceId))
+                {
+                    ReadIdentity(packet);
+                    _helloReceived = true;
+                    LayoutPacketReceived?.Invoke(this, packet);
+                }
                 else if (IsLayoutPacket(packet.Kind))
                 {
                     if (string.IsNullOrWhiteSpace(RemoteDeviceId) || RemoteDeviceId == packet.DeviceId) ReadIdentity(packet);

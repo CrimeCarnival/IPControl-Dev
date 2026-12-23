@@ -13,6 +13,7 @@ internal sealed class MacControlLockService : IDisposable
     private string _controlToken = "";
     private DateTimeOffset _lastHeartbeat = DateTimeOffset.UtcNow;
     private DateTimeOffset _localRequestAt = DateTimeOffset.MinValue;
+    private bool _requiresGrant;
 
     public event Action? RemoteTookOver;
 
@@ -93,8 +94,11 @@ internal sealed class MacControlLockService : IDisposable
 
     public void SetPeerCapabilities(IEnumerable<string> capabilities)
     {
-        // Capability is informational. Some Windows paths still send input before
-        // ControlAcquire, so idle input remains a safe implicit acquire fallback.
+        lock (_sync)
+        {
+            _requiresGrant = capabilities.Contains("control-lock", StringComparer.OrdinalIgnoreCase) ||
+                capabilities.Contains("duplex-control", StringComparer.OrdinalIgnoreCase);
+        }
     }
 
     public void NotifyLocalActivity()
@@ -183,11 +187,13 @@ internal sealed class MacControlLockService : IDisposable
         };
     }
 
-    public InputPacket CreateReleasePacket()
+    public InputPacket? TryReleaseLocal(string? expectedSession = null)
     {
         string token;
         lock (_sync)
         {
+            if (_mode is not (ControlMode.PendingLocal or ControlMode.ControllingRemote) ||
+                expectedSession is not null && _controlToken != expectedSession) return null;
             token = _controlToken;
             _mode = ControlMode.Idle;
             _ownerDeviceId = "";
@@ -205,10 +211,11 @@ internal sealed class MacControlLockService : IDisposable
         };
     }
 
-    public InputPacket CreateHeartbeatPacket()
+    public InputPacket? CreateHeartbeatPacket()
     {
         lock (_sync)
         {
+            if (_mode != ControlMode.ControllingRemote) return null;
             return new InputPacket
             {
                 Kind = InputPacketKind.ControlHeartbeat,
@@ -309,7 +316,7 @@ internal sealed class MacControlLockService : IDisposable
     {
         lock (_sync)
         {
-            if (_mode is not ControlMode.PendingLocal)
+            if (_mode is not ControlMode.PendingLocal || !MatchesLocalSession(packet))
             {
                 return null;
             }
@@ -326,51 +333,50 @@ internal sealed class MacControlLockService : IDisposable
         }
     }
 
+    private bool MatchesLocalSession(InputPacket packet) =>
+        (string.IsNullOrWhiteSpace(packet.TargetDeviceId) || packet.TargetDeviceId == _identity.DeviceId) &&
+        !string.IsNullOrEmpty(_controlToken) && SessionId(packet) == _controlToken;
+
     private InputPacket? HandleDenied(InputPacket packet)
     {
         lock (_sync)
         {
-            if (_mode is ControlMode.PendingLocal or ControlMode.ControllingRemote)
-            {
-                _mode = ControlMode.Idle;
-                _ownerDeviceId = "";
-                _controlToken = "";
-                _status.SetHostMessage($"远端拒绝控制：{packet.Reason}");
-            }
-            return null;
+            if (_mode is not (ControlMode.PendingLocal or ControlMode.ControllingRemote) || !MatchesLocalSession(packet))
+                return null;
+            _mode = ControlMode.Idle;
+            _ownerDeviceId = "";
+            _controlToken = "";
+            _status.SetHostMessage($"远端拒绝控制：{packet.Reason}");
         }
+        RemoteTookOver?.Invoke();
+        return null;
     }
 
     private InputPacket? HandleRelease(InputPacket packet)
     {
+        bool returnToMac;
         lock (_sync)
         {
-            string releasedToken = SessionId(packet);
-            if (_mode == ControlMode.PendingLocal &&
-                DateTimeOffset.UtcNow - _localRequestAt < TimeSpan.FromSeconds(1) &&
-                (string.IsNullOrWhiteSpace(releasedToken) ||
-                 !string.Equals(releasedToken, _controlToken, StringComparison.Ordinal)))
+            returnToMac = _mode is ControlMode.PendingLocal or ControlMode.ControllingRemote;
+            if (returnToMac)
             {
-                return null;
+                if (!MatchesLocalSession(packet)) return null;
+            }
+            else
+            {
+                if (_mode != ControlMode.ControlledByRemote ||
+                    !string.IsNullOrWhiteSpace(packet.DeviceId) && packet.DeviceId != _ownerDeviceId ||
+                    !string.IsNullOrWhiteSpace(_controlToken) && _controlToken != SessionId(packet)) return null;
             }
 
-            if (!string.IsNullOrWhiteSpace(releasedToken) &&
-                !string.IsNullOrWhiteSpace(_controlToken) &&
-                !string.Equals(releasedToken, _controlToken, StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            if (string.IsNullOrWhiteSpace(packet.DeviceId) || packet.DeviceId == _ownerDeviceId || packet.DeviceId == _identity.DeviceId)
-            {
-                _mode = ControlMode.Idle;
-                _ownerDeviceId = "";
-                _controlToken = "";
-                _status.SetHostMessage("控制锁已释放");
-                MacProtocolLog.Write($"receive ControlRelease session={releasedToken} reason={packet.Reason}");
-            }
-            return null;
+            _mode = ControlMode.Idle;
+            _ownerDeviceId = "";
+            _controlToken = "";
+            _status.SetHostMessage("控制锁已释放");
+            MacProtocolLog.Write($"receive ControlRelease localReturn={returnToMac}");
         }
+        if (returnToMac) RemoteTookOver?.Invoke();
+        return null;
     }
 
     private InputPacket? HandleHeartbeat(InputPacket packet)
@@ -430,7 +436,7 @@ internal sealed class MacControlLockService : IDisposable
                 _status.SetHostMessage("控制锁心跳超时，已释放");
             }
 
-            if (_mode == ControlMode.PendingLocal &&
+            if (_mode == ControlMode.PendingLocal && !_requiresGrant &&
                 DateTimeOffset.UtcNow - _localRequestAt > TimeSpan.FromMilliseconds(500))
             {
                 _mode = ControlMode.ControllingRemote;

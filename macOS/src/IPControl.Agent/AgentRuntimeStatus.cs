@@ -11,6 +11,8 @@ internal sealed class AgentRuntimeStatus
     private string _fileTransferMessage = "空闲";
     private string _clipboardMessage = "空闲";
     private string _hostMessage = "空闲";
+    private string _inputHelperMessage = "等待输入助手";
+    private bool _inputHelperReady;
 
     public AgentRuntimeStatus(int port, bool useTls, InputDiagnostics diagnostics)
     {
@@ -169,6 +171,17 @@ internal sealed class AgentRuntimeStatus
         }
     }
 
+    public void SetInputHelper(bool ready, string message)
+    {
+        lock (_sync)
+        {
+            if (_inputHelperReady == ready && _inputHelperMessage == message) return;
+            _inputHelperReady = ready;
+            _inputHelperMessage = message;
+            MacProtocolLog.Write($"host-input ready={ready} status={message}");
+        }
+    }
+
     public AgentStatusSnapshot Snapshot()
     {
         lock (_sync)
@@ -180,6 +193,8 @@ internal sealed class AgentRuntimeStatus
                 InjectorName,
                 InjectorCapable,
                 MacAccessibilityPermission.IsTrusted(),
+                _inputHelperReady,
+                _inputHelperMessage,
                 ControlPanelUrl,
                 IsConnected,
                 IsAuthenticated,
@@ -207,6 +222,8 @@ internal sealed record AgentStatusSnapshot(
     string InjectorName,
     bool InjectorCapable,
     bool AccessibilityTrusted,
+    bool InputHelperReady,
+    string InputHelperMessage,
     string ControlPanelUrl,
     bool IsConnected,
     bool IsAuthenticated,

@@ -19,6 +19,16 @@ case "$ARCH" in
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 MIN_OS=12.0
+SIGN_IDENTITY="${IPCONTROL_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  if ! SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/"Apple Development:/ {count++; identity=$2} END {if (count != 1) exit 1; print identity}')"; then
+    echo "Set IPCONTROL_SIGN_IDENTITY to a local signing identity. For a temporary build only, use '-'." >&2
+    exit 1
+  fi
+fi
+if [ "$SIGN_IDENTITY" = "-" ]; then
+  echo "WARNING: temporary signing can invalidate Accessibility and Input Monitoring grants on rebuild." >&2
+fi
 # Prefer the selected toolchain, but allow standalone tools when Xcode is unavailable.
 if ! xcrun --sdk macosx --find swiftc >/dev/null 2>&1 && [ -x /Library/Developer/CommandLineTools/usr/bin/swiftc ]; then
   export DEVELOPER_DIR=/Library/Developer/CommandLineTools
@@ -51,6 +61,7 @@ for helper in IPControlDragOverlayHelper IPControlEdgeDropHelper IPControlHostWi
               IPControlHostInputHelper IPControlStatusBarHelper IPControlClipboardTool; do
   xcrun --sdk macosx swiftc -target "$ARCH-apple-macosx$MIN_OS" -module-cache-path "$WORK_DIR/cache" \
     "$PROJ_DIR/Assets/$helper.swift" -o "$MACOS_DIR/$helper"
+  codesign --force --timestamp=none --sign "$SIGN_IDENTITY" --identifier "com.ipcontrol.agent.$helper" "$MACOS_DIR/$helper"
 done
 
 ICONSET_DIR="$WORK_DIR/IPControlAgent.iconset"
@@ -96,9 +107,9 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <key>CFBundleIconFile</key>
     <string>IPControlAgent</string>
     <key>CFBundleVersion</key>
-    <string>1.0.3</string>
+    <string>1.0.8</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.3</string>
+    <string>1.0.8</string>
     <key>LSMinimumSystemVersion</key>
     <string>$MIN_OS</string>
     <key>NSHighResolutionCapable</key>
@@ -111,27 +122,8 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 
-# Entitlements for Accessibility permissions
-cat > "$APP_DIR/Contents/entitlements.plist" << 'ENTITLEMENTS'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
-</dict>
-</plist>
-ENTITLEMENTS
-
-touch "$APP_DIR" "$APP_DIR/Contents" "$APP_DIR/Contents/Info.plist" "$RESOURCES_DIR/IPControlAgent.icns"
-
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DIR" >/dev/null
-  codesign --verify --strict --deep "$APP_DIR"
-fi
+codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$APP_DIR"
+codesign --verify --strict --deep "$APP_DIR"
 
 rm -rf "$ARTIFACTS_DIR/IPControl Agent.app"
 mv "$APP_DIR" "$ARTIFACTS_DIR/"

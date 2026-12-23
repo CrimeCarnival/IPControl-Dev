@@ -71,7 +71,7 @@ struct AccessibilityGuide: View {
                      style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
             .overlay(AppDragSource(url: appURL))
             .help(appURL.path)
-            Text("在设置中打开 IPControl Agent 的开关。如果列表中没有此应用，可拖入上方图标，或点「＋」手动添加。")
+            Text("请开启当前应用的开关。若已开启仍未生效，请移除旧条目，拖入上方应用，重新开启并退出重开 IPControl Agent。")
                 .lineSpacing(3)
             Button("在访达中显示应用") {
                 NSWorkspace.shared.activateFileViewerSelecting([appURL])

@@ -59,7 +59,8 @@ public sealed record InputPacket
     public string Platform { get; init; } = "";
     public long LayoutVersion { get; init; }
     public string LayoutHash { get; init; } = "";
-    public string UpdatedAt { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UpdatedAt { get; init; }
     public string UpdatedBy { get; init; } = "";
     public string TargetDeviceId { get; init; } = "";
     public string ControlSessionId { get; init; } = "";

@@ -7,6 +7,7 @@ namespace IPControl.Agent;
 
 internal sealed class MacHostInputBridge : IDisposable
 {
+    private static readonly JsonSerializerOptions HelperJson = new(JsonSerializerDefaults.Web);
     private readonly MacHostService _hostService;
     private readonly MacLayoutService _layout;
     private readonly MacControlLockService _controlLock;
@@ -16,6 +17,8 @@ internal sealed class MacHostInputBridge : IDisposable
     private Process? _helper;
     private StreamWriter? _writer;
     private Timer? _restartTimer;
+    private DateTime _retryAfter;
+    private bool _disposed;
 
     public MacHostInputBridge(MacHostService hostService, MacLayoutService layout, MacControlLockService controlLock, AgentRuntimeStatus status, MacInputSharingSettings inputSharing)
     {
@@ -30,91 +33,133 @@ internal sealed class MacHostInputBridge : IDisposable
     public void Start()
     {
         if (!OperatingSystem.IsMacOS()) return;
-        _restartTimer ??= new Timer(_ =>
+        _restartTimer ??= new Timer(state => _ = RefreshHelperAsync(), null, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+    }
+
+    private async Task RefreshHelperAsync()
+    {
+        lock (_sync)
         {
-            if (!MacAccessibilityPermission.IsTrusted())
+            if (_disposed) return;
+            try
             {
-                StopHelper("辅助功能未授权，已停用 Mac 控制端输入助手");
+                if (!MacAccessibilityPermission.IsTrusted())
+                {
+                    StopHelperLocked();
+                    _status.SetInputHelper(false, "未获辅助功能授权。若开关已开启，请退出并重新打开当前应用。");
+                    return;
+                }
+                if (_helper is not { HasExited: false })
+                {
+                    StopHelperLocked();
+                    if (DateTime.UtcNow < _retryAfter) return;
+                    StartHelper();
+                }
+                if (_helper is { HasExited: false }) ConfigureHelper();
+            }
+            catch (Exception error)
+            {
+                StopHelperLocked();
+                _retryAfter = DateTime.UtcNow.AddSeconds(10);
+                _status.SetInputHelper(false, $"输入助手启动失败：{error.Message}");
                 return;
             }
-
-            EnsureStarted();
-            ConfigureHelper();
-        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
-        if (MacAccessibilityPermission.IsTrusted())
-        {
-            EnsureStarted();
-            ConfigureHelper();
         }
-        else
+        if (!_hostService.IsConnected)
         {
-            _status.SetHostMessage("辅助功能未授权，Mac 控制端输入助手未启动");
+            _controlLock.TryReleaseLocal();
+            return;
+        }
+        if (_controlLock.CreateHeartbeatPacket() is { } heartbeat)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await _hostService.SendPacketAsync(heartbeat, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                _controlLock.TryReleaseLocal(heartbeat.ControlSessionId);
+                _status.SetHostMessage($"控制心跳发送失败：{error.Message}");
+                SendCommand("leave");
+            }
         }
     }
 
-    private void EnsureStarted()
+    private void StartHelper()
     {
-        if (!OperatingSystem.IsMacOS()) return;
-        if (!MacAccessibilityPermission.IsTrusted())
+        string helperPath = Path.Combine(AppContext.BaseDirectory, "IPControlHostInputHelper");
+        if (!File.Exists(helperPath))
         {
-            _status.SetHostMessage("辅助功能未授权，Mac 控制端输入助手未启动");
+            _status.SetInputHelper(false, "未找到输入助手，请从完整的应用包启动。");
             return;
         }
 
-        lock (_sync)
+        _status.SetInputHelper(false, "正在启动输入助手…");
+        var helper = Process.Start(new ProcessStartInfo(helperPath)
         {
-            if (_helper is { HasExited: false }) return;
-            string helperPath = Path.Combine(AppContext.BaseDirectory, "IPControlHostInputHelper");
-            if (!File.Exists(helperPath))
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = false,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("无法创建输入助手进程");
+        _helper = helper;
+        _writer = helper.StandardInput;
+        helper.Exited += (_, _) =>
+        {
+            lock (_sync)
             {
-                _status.SetHostMessage("未找到 Mac 控制端输入助手");
-                return;
+                if (_helper != helper) return;
+                _ = ReleaseLocalAsync();
+                _retryAfter = DateTime.UtcNow.AddSeconds(10);
+                _status.SetInputHelper(false, "输入助手已退出，请核对辅助功能和输入监控权限。");
             }
+        };
+        helper.EnableRaisingEvents = true;
+        _ = ReadHelperEventsAsync(helper);
+    }
 
-            _helper = Process.Start(new ProcessStartInfo(helperPath)
+    private async Task ReadHelperEventsAsync(Process helper)
+    {
+        try
+        {
+            StreamReader output = helper.StandardOutput;
+            while (await output.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
-                UseShellExecute = false,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = false,
-                CreateNoWindow = true
-            });
-            if (_helper is null) return;
-            _helper.EnableRaisingEvents = true;
-            _helper.Exited += (_, _) =>
-            {
-                _status.SetHostMessage("Mac 控制端输入助手已退出，请检查辅助功能和输入监控权限");
-            };
-            _writer = _helper.StandardInput;
-            _helper.OutputDataReceived += (_, args) =>
-            {
-                if (!string.IsNullOrWhiteSpace(args.Data))
+                if (_helper != helper) return;
+                if (line is "ready" or "mouse-only")
                 {
-                    HandleHelperEvent(args.Data);
+                    lock (_sync)
+                    {
+                        if (_helper != helper || helper.HasExited) return;
+                        _status.SetInputHelper(line == "ready", line == "ready" ? "键鼠已就绪" :
+                            "仅鼠标可用：请在系统设置 → 隐私与安全性 → 输入监控中开启 IPControl Agent 并重新启动。");
+                    }
+                    continue;
                 }
-            };
-            _helper.BeginOutputReadLine();
-            ConfigureHelper();
-            Process startedHelper = _helper;
-            _ = Task.Run(async () =>
+                await HandleHelperEventAsync(line).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            lock (_sync)
             {
-                await Task.Delay(750).ConfigureAwait(false);
-                if (!startedHelper.HasExited)
-                {
-                    _status.SetHostMessage("Mac 控制端输入助手已就绪");
-                }
-            });
+                if (_helper != helper) return;
+                StopHelperLocked();
+                _status.SetInputHelper(false, $"输入助手读取失败：{error.Message}");
+            }
         }
     }
 
-    private void HandleHelperEvent(string line)
+    private async Task HandleHelperEventAsync(string line)
     {
         HostInputEvent? inputEvent;
         try
         {
-            inputEvent = JsonSerializer.Deserialize<HostInputEvent>(line, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            inputEvent = JsonSerializer.Deserialize<HostInputEvent>(line, HelperJson);
         }
-        catch
+        catch (JsonException)
         {
             return;
         }
@@ -126,120 +171,139 @@ internal sealed class MacHostInputBridge : IDisposable
             return;
         }
 
-        _ = Task.Run(async () =>
+        try
         {
-            try
+            switch (inputEvent.Kind)
             {
-                switch (inputEvent.Kind)
-                {
-                    case "localActivity":
-                        _controlLock.NotifyLocalActivity();
-                        break;
-                    case "enter":
-                        if (!_inputSharing.Snapshot().MouseSharingEnabled)
-                        {
-                            SendCommand("leave");
-                            return;
-                        }
-                        InputPacket? takeover = _controlLock.TakeOverForLocalControl();
-                        if (takeover is not null)
-                        {
-                            await _hostService.SendPacketAsync(takeover, CancellationToken.None).ConfigureAwait(false);
-                        }
+                case "localActivity":
+                    _controlLock.NotifyLocalActivity();
+                    break;
+                case "cancel":
+                    await ReleaseLocalAsync().ConfigureAwait(false);
+                    break;
+                case "enter":
+                    if (!_inputSharing.Snapshot().MouseSharingEnabled)
+                    {
+                        SendCommand("leave");
+                        return;
+                    }
+                    InputPacket? takeover = _controlLock.TakeOverForLocalControl();
+                    if (takeover is not null)
+                    {
+                        await _hostService.SendPacketAsync(takeover, CancellationToken.None).ConfigureAwait(false);
+                    }
 
-                        HostDeviceState? device = _hostService.ConnectedDevice;
-                        if (device is null) return;
-                        ScreenLayoutBlock? localBlock = _layout.GetScreen(_layout.DeviceId);
-                        ScreenLayoutBlock? remoteBlock = _layout.GetScreen(device.DeviceId);
-                        EdgePlacement? placement = GetEdgePlacement(localBlock, remoteBlock);
-                        if (placement is null || !string.Equals(placement.Edge, inputEvent.Edge, StringComparison.OrdinalIgnoreCase))
-                        {
-                            SendCommand("leave");
-                            _status.SetHostMessage($"画布中 {device.Name} 未与当前边缘相邻，已阻止跨屏");
-                            return;
-                        }
+                    HostDeviceState? device = _hostService.ConnectedDevice;
+                    if (device is null)
+                    {
+                        SendCommand("leave");
+                        return;
+                    }
+                    ScreenLayoutBlock? localBlock = _layout.GetScreen(_layout.DeviceId);
+                    ScreenLayoutBlock? remoteBlock = _layout.GetScreen(device.DeviceId);
+                    EdgePlacement? placement = GetEdgePlacement(localBlock, remoteBlock);
+                    if (placement is null || !string.Equals(placement.Edge, inputEvent.Edge, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SendCommand("leave");
+                        _status.SetHostMessage($"画布中 {device.Name} 未与当前边缘相邻，已阻止跨屏");
+                        return;
+                    }
 
-                        InputPacket? acquire = _controlLock.TryCreateAcquirePacket();
-                        if (acquire is null)
-                        {
-                            SendCommand("leave");
-                            return;
-                        }
+                    InputPacket? acquire = _controlLock.TryCreateAcquirePacket();
+                    if (acquire is null)
+                    {
+                        SendCommand("leave");
+                        return;
+                    }
 
-                        await _hostService.SendPacketAsync(acquire, CancellationToken.None).ConfigureAwait(false);
-                        for (int attempt = 0; attempt < 70 && !_controlLock.CanSendLocalInput; attempt++)
-                        {
-                            await Task.Delay(10).ConfigureAwait(false);
-                        }
-                        if (!_controlLock.CanSendLocalInput)
-                        {
-                            SendCommand("leave");
-                            _status.SetHostMessage($"未获得 {device.Name} 控制权");
-                            return;
-                        }
+                    await _hostService.SendPacketAsync(acquire, CancellationToken.None).ConfigureAwait(false);
+                    for (int attempt = 0; attempt < 70 && !_controlLock.CanSendLocalInput; attempt++)
+                    {
+                        await Task.Delay(10).ConfigureAwait(false);
+                    }
+                    if (!_controlLock.CanSendLocalInput || _controlLock.CurrentControlSessionId != acquire.ControlSessionId)
+                    {
+                        await ReleaseLocalAsync(acquire.ControlSessionId).ConfigureAwait(false);
+                        _status.SetHostMessage($"未获得 {device.Name} 控制权");
+                        return;
+                    }
 
-                        (int entryX, int entryY) = MapEntryPoint(inputEvent, placement, localBlock!, remoteBlock!);
-                        _hostService.SetRemotePointer(entryX, entryY);
-                        await _hostService.SendInputAsync(WithControlSession(new InputPacket
-                        {
-                            Kind = InputPacketKind.MouseMove,
-                            IsAbsolute = true,
-                            X = entryX,
-                            Y = entryY
-                        }), CancellationToken.None).ConfigureAwait(false);
-                        _status.SetHostMessage($"正在控制 {device.Name}");
-                        break;
-                    case "mouse":
-                        if (!_inputSharing.Snapshot().MouseSharingEnabled) return;
-                        if (!_controlLock.CanSendLocalInput) return;
-                        (int x, int y, int width, int height) = _hostService.MoveRemotePointer(inputEvent.DeltaX, inputEvent.DeltaY, inputEvent.Y);
-                        if (HasReturnedToLocal(inputEvent.Edge, x, y, width, height))
-                        {
-                            await _hostService.SendInputAsync(WithControlSession(
-                                new InputPacket { Kind = InputPacketKind.Release }), CancellationToken.None).ConfigureAwait(false);
-                            await _hostService.SendPacketAsync(_controlLock.CreateReleasePacket(), CancellationToken.None).ConfigureAwait(false);
-                            SendCommand("leave");
-                            _status.SetHostMessage("已返回 Mac");
-                            return;
-                        }
-                        await _hostService.SendPacketAsync(_controlLock.CreateHeartbeatPacket(), CancellationToken.None).ConfigureAwait(false);
-                        await _hostService.SendInputAsync(WithControlSession(new InputPacket
-                        {
-                            Kind = InputPacketKind.MouseMove,
-                            DeltaX = inputEvent.DeltaX,
-                            DeltaY = inputEvent.DeltaY
-                        }), CancellationToken.None).ConfigureAwait(false);
-                        break;
-                    case "button":
-                        if (!_inputSharing.Snapshot().MouseSharingEnabled) return;
-                        if (!_controlLock.CanSendLocalInput) return;
-                        await _hostService.SendInputAsync(WithControlSession(new InputPacket
-                        {
-                            Kind = InputPacketKind.MouseButton,
-                            Button = inputEvent.Button,
-                            IsDown = inputEvent.IsDown
-                        }), CancellationToken.None).ConfigureAwait(false);
-                        break;
-                    case "wheel":
-                        if (!_inputSharing.Snapshot().MouseSharingEnabled) return;
-                        if (!_controlLock.CanSendLocalInput) return;
-                        await _hostService.SendInputAsync(WithControlSession(new InputPacket
-                        {
-                            Kind = InputPacketKind.MouseWheel,
-                            WheelDelta = inputEvent.WheelDelta
-                        }), CancellationToken.None).ConfigureAwait(false);
-                        break;
-                    case "key":
-                        await SendKeyAsync(inputEvent).ConfigureAwait(false);
-                        break;
-                }
+                    (int entryX, int entryY) = MapEntryPoint(inputEvent, placement, localBlock!, remoteBlock!, device);
+                    _hostService.SetRemotePointer(entryX, entryY);
+                    await _hostService.SendInputAsync(WithControlSession(new InputPacket
+                    {
+                        Kind = InputPacketKind.MouseMove,
+                        IsAbsolute = true,
+                        X = entryX,
+                        Y = entryY
+                    }), CancellationToken.None).ConfigureAwait(false);
+                    SendCommand("capture");
+                    _status.SetHostMessage($"正在控制 {device.Name}");
+                    break;
+                case "mouse":
+                    if (!_inputSharing.Snapshot().MouseSharingEnabled) return;
+                    if (!_controlLock.CanSendLocalInput) return;
+                    var motion = _hostService.MoveRemotePointer(inputEvent.DeltaX, inputEvent.DeltaY, inputEvent.Edge);
+                    if (motion.Returned)
+                    {
+                        await ReleaseLocalAsync().ConfigureAwait(false);
+                        _status.SetHostMessage("已返回 Mac");
+                        return;
+                    }
+                    await _hostService.SendInputAsync(WithControlSession(new InputPacket
+                    {
+                        Kind = InputPacketKind.MouseMove,
+                        IsAbsolute = true,
+                        X = motion.X,
+                        Y = motion.Y
+                    }), CancellationToken.None).ConfigureAwait(false);
+                    break;
+                case "button":
+                    if (!_inputSharing.Snapshot().MouseSharingEnabled) return;
+                    if (!_controlLock.CanSendLocalInput) return;
+                    await _hostService.SendInputAsync(WithControlSession(new InputPacket
+                    {
+                        Kind = InputPacketKind.MouseButton,
+                        Button = inputEvent.Button,
+                        IsDown = inputEvent.IsDown
+                    }), CancellationToken.None).ConfigureAwait(false);
+                    break;
+                case "wheel":
+                    if (!_inputSharing.Snapshot().MouseSharingEnabled) return;
+                    if (!_controlLock.CanSendLocalInput) return;
+                    await _hostService.SendInputAsync(WithControlSession(new InputPacket
+                    {
+                        Kind = InputPacketKind.MouseWheel,
+                        WheelDelta = inputEvent.WheelDelta
+                    }), CancellationToken.None).ConfigureAwait(false);
+                    break;
+                case "key":
+                    await SendKeyAsync(inputEvent).ConfigureAwait(false);
+                    break;
             }
-            catch (Exception ex)
-            {
-                _status.SetHostMessage($"控制远端失败：{ex.Message}");
-                SendCommand("leave");
-            }
-        });
+        }
+        catch (Exception ex)
+        {
+            _status.SetHostMessage($"控制远端失败：{ex.Message}");
+            await ReleaseLocalAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task ReleaseLocalAsync(string? expectedSession = null)
+    {
+        InputPacket? release = _controlLock.TryReleaseLocal(expectedSession);
+        SendCommand("leave");
+        if (release is null || !_hostService.IsConnected) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await _hostService.SendInputAsync(release with { Kind = InputPacketKind.Release }, timeout.Token).ConfigureAwait(false);
+            await _hostService.SendPacketAsync(release, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            _status.SetHostMessage($"控制权已在本机释放：{error.Message}");
+        }
     }
 
     private void SendCommand(string command)
@@ -269,6 +333,7 @@ internal sealed class MacHostInputBridge : IDisposable
 
         if (!_controlLock.CanSendLocalInput)
         {
+            if (!_inputSharing.Snapshot().KeyboardOnlyEnabled) return;
             InputPacket? acquire = _controlLock.TryCreateAcquirePacket();
             if (acquire is not null)
             {
@@ -277,6 +342,8 @@ internal sealed class MacHostInputBridge : IDisposable
                 {
                     await Task.Delay(10).ConfigureAwait(false);
                 }
+                if (!_controlLock.CanSendLocalInput)
+                    await ReleaseLocalAsync(acquire.ControlSessionId).ConfigureAwait(false);
             }
         }
 
@@ -292,40 +359,31 @@ internal sealed class MacHostInputBridge : IDisposable
             IsExtendedKey = MacKeyCodeMapper.IsWindowsExtendedKey(inputEvent.KeyCode),
             IsDown = inputEvent.IsDown
         }), CancellationToken.None).ConfigureAwait(false);
-        _status.SetHostMessage($"键盘已发送到 {device?.Name ?? "远端"}：VK={vk} {(inputEvent.IsDown ? "按下" : "抬起")}");
-    }
-
-    private void StopHelper(string message)
-    {
-        lock (_sync)
-        {
-            StopHelperLocked();
-            _status.SetHostMessage(message);
-        }
     }
 
     private void StopHelperLocked()
     {
+        if (_helper is null) return;
+        var helper = _helper;
+        _ = ReleaseLocalAsync();
+        _helper = null;
         try
         {
-            _writer?.WriteLine("leave");
-            _writer?.Flush();
-            Thread.Sleep(80);
+            _writer?.Dispose();
         }
         catch
         {
         }
 
-        try { _writer?.Dispose(); } catch { }
         _writer = null;
 
-        if (_helper is { HasExited: false })
+        if (!helper.HasExited)
         {
             try
             {
-                if (!_helper.WaitForExit(250))
+                if (!helper.WaitForExit(250))
                 {
-                    _helper.Kill(entireProcessTree: true);
+                    helper.Kill(entireProcessTree: true);
                 }
             }
             catch
@@ -333,8 +391,7 @@ internal sealed class MacHostInputBridge : IDisposable
             }
         }
 
-        try { _helper?.Dispose(); } catch { }
-        _helper = null;
+        helper.Dispose();
     }
 
     private InputPacket WithControlSession(InputPacket packet)
@@ -355,7 +412,7 @@ internal sealed class MacHostInputBridge : IDisposable
         bool keyboardTargetActive = _hostService.IsConnected && _inputSharing.CanSendKeyboardTo(device);
         SendCommand(string.Create(
             CultureInfo.InvariantCulture,
-            $"sharing {(sharing.MouseSharingEnabled ? 1 : 0)} {(sharing.KeyboardSharingEnabled ? 1 : 0)} {(sharing.KeyboardOnlyEnabled && keyboardTargetActive ? 1 : 0)}"));
+            $"sharing {(sharing.MouseSharingEnabled ? 1 : 0)} {(keyboardTargetActive ? 1 : 0)} {(sharing.KeyboardOnlyEnabled && keyboardTargetActive ? 1 : 0)}"));
 
         ScreenLayoutBlock? localBlock = _layout.GetScreen(_layout.DeviceId);
         ScreenLayoutBlock? remoteBlock = device is null ? null : _layout.GetScreen(device.DeviceId);
@@ -410,35 +467,32 @@ internal sealed class MacHostInputBridge : IDisposable
         HostInputEvent inputEvent,
         EdgePlacement placement,
         ScreenLayoutBlock local,
-        ScreenLayoutBlock remote)
+        ScreenLayoutBlock remote,
+        HostDeviceState device)
     {
+        int width = Math.Max(device.Width, 1);
+        int height = Math.Max(device.Height, 1);
         if (placement.Edge is "left" or "right")
         {
-            double ratio = Math.Clamp(inputEvent.Y / Math.Max(local.PhysicalHeight, local.Height), 0, 1);
-            int y = (int)Math.Clamp(local.Y + ratio * local.Height - remote.Y, 0, Math.Max(remote.Height - 1, 0));
-            int x = placement.Edge == "right" ? 1 : Math.Max(remote.Width - 2, 0);
-            return (x, y);
+            double ratio = inputEvent.Y / (local.PhysicalHeight > 0 ? local.PhysicalHeight : local.Height);
+            double offset = local.Y + ratio * local.Height - remote.Y;
+            int entryY = (int)Math.Clamp(offset * height / Math.Max(1, remote.Height), 0, height - 1);
+            int inset = Math.Min(8, width / 2);
+            return (placement.Edge == "right" ? inset : width - 1 - inset, entryY);
         }
 
-        double xRatio = Math.Clamp(inputEvent.X / Math.Max(local.PhysicalWidth, local.Width), 0, 1);
-        int xPosition = (int)Math.Clamp(local.X + xRatio * local.Width - remote.X, 0, Math.Max(remote.Width - 1, 0));
-        int yPosition = placement.Edge == "bottom" ? 1 : Math.Max(remote.Height - 2, 0);
-        return (xPosition, yPosition);
+        double horizontalRatio = inputEvent.X / (local.PhysicalWidth > 0 ? local.PhysicalWidth : local.Width);
+        double horizontalOffset = local.X + horizontalRatio * local.Width - remote.X;
+        int entryX = (int)Math.Clamp(horizontalOffset * width / Math.Max(1, remote.Width), 0, width - 1);
+        int verticalInset = Math.Min(8, height / 2);
+        return (entryX, placement.Edge == "bottom" ? verticalInset : height - 1 - verticalInset);
     }
-
-    private static bool HasReturnedToLocal(string edge, int x, int y, int width, int height) => edge switch
-    {
-        "right" => x < 0,
-        "left" => x >= width,
-        "top" => y >= height,
-        "bottom" => y < 0,
-        _ => true
-    };
 
     public void Dispose()
     {
         lock (_sync)
         {
+            _disposed = true;
             StopHelperLocked();
             try { _restartTimer?.Dispose(); } catch { }
             _controlLock.RemoteTookOver -= HandleRemoteTookOver;
@@ -469,6 +523,8 @@ internal static class MacKeyCodeMapper
         12 => 0x51, 15 => 0x52, 1 => 0x53, 17 => 0x54, 32 => 0x55, 9 => 0x56, 13 => 0x57, 7 => 0x58,
         16 => 0x59, 6 => 0x5A,
         29 => 0x30, 18 => 0x31, 19 => 0x32, 20 => 0x33, 21 => 0x34, 23 => 0x35, 22 => 0x36, 26 => 0x37, 28 => 0x38, 25 => 0x39,
+        50 => 0xC0, 27 => 0xBD, 24 or 81 => 0xBB, 33 => 0xDB, 30 => 0xDD, 42 => 0xDC,
+        41 => 0xBA, 39 => 0xDE, 43 => 0xBC, 47 => 0xBE, 44 => 0xBF, 10 => 0xE2,
         36 => 0x0D, 48 => 0x09, 49 => 0x20, 51 => 0x08, 53 => 0x1B, 57 => 0x14,
         123 => 0x25, 124 => 0x27, 125 => 0x28, 126 => 0x26,
         122 => 0x70, 120 => 0x71, 99 => 0x72, 118 => 0x73, 96 => 0x74, 97 => 0x75, 98 => 0x76, 100 => 0x77, 101 => 0x78, 109 => 0x79, 103 => 0x7A, 111 => 0x7B,
@@ -488,6 +544,8 @@ internal static class MacKeyCodeMapper
         12 => 0x10, 15 => 0x13, 1 => 0x1F, 17 => 0x14, 32 => 0x16, 9 => 0x2F, 13 => 0x11, 7 => 0x2D,
         16 => 0x15, 6 => 0x2C,
         29 => 0x0B, 18 => 0x02, 19 => 0x03, 20 => 0x04, 21 => 0x05, 23 => 0x06, 22 => 0x07, 26 => 0x08, 28 => 0x09, 25 => 0x0A,
+        50 => 0x29, 27 => 0x0C, 24 or 81 => 0x0D, 33 => 0x1A, 30 => 0x1B, 42 => 0x2B,
+        41 => 0x27, 39 => 0x28, 43 => 0x33, 47 => 0x34, 44 => 0x35, 10 => 0x56,
         36 => 0x1C, 48 => 0x0F, 49 => 0x39, 51 => 0x0E, 53 => 0x01, 57 => 0x3A,
         123 => 0x4B, 124 => 0x4D, 125 => 0x50, 126 => 0x48,
         122 => 0x3B, 120 => 0x3C, 99 => 0x3D, 118 => 0x3E, 96 => 0x3F, 97 => 0x40, 98 => 0x41, 100 => 0x42, 101 => 0x43, 109 => 0x44, 103 => 0x57, 111 => 0x58,
@@ -502,7 +560,7 @@ internal static class MacKeyCodeMapper
 
     public static bool IsWindowsExtendedKey(int macKeyCode) => macKeyCode switch
     {
-        123 or 124 or 125 or 126 or 62 or 61 or 54 or 55 => true,
+        123 or 124 or 125 or 126 or 75 or 62 or 61 or 54 or 55 => true,
         _ => false
     };
 }

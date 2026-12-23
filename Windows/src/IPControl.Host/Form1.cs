@@ -111,6 +111,7 @@ public partial class Form1 : Form
         {
             _acquireTimeout.Stop();
             if (_pendingControlRequest is not { } pending) return;
+            HostLogger.Warn($"ControlAcquire timeout: session={ShortId(pending.ControlSessionId)}, inbound={pending.Session.IsInbound}.");
             if (CanUseLegacyInput(pending) && Current(pending.Session) && !_suspendRemoteCapture)
             {
                 pending.Session.Enqueue(WithLocalControl(new InputPacket { Kind = InputPacketKind.ControlRelease }, pending.Session));
