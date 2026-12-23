@@ -88,6 +88,7 @@ If the default port is busy, use the URL printed on startup. The panel binds to 
 - Check the sidebar for the local address, connection state and pairing code. Use **运行详情** for diagnostics, TLS status and permission shortcuts.
 - Use **扫描网络** to find devices or **添加设备** to enter a remote address. Use **设置** (⌘,) to configure mouse and keyboard sharing.
 - Drag displays to arrange them. Click a display to change its layout size. Changes are saved on this Mac. The center button between the zoom controls fits all displays in the canvas.
+- After a mouse handoff is granted, the Mac input helper temporarily requests foreground status to hide the local pointer. Return across the shared edge or press Control + Option + Delete (Backspace) to release it. Keyboard-only control does not hide the mouse.
 - Once connected, drop files or folders in **发送文件** or select them with the file picker.
 - Set `IPCONTROL_SHOW_WINDOW=0` to run the packaged app in the background. Set `IPCONTROL_OPEN_UI=1` to use the browser panel instead.
 

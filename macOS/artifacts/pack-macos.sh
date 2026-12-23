@@ -107,9 +107,9 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <key>CFBundleIconFile</key>
     <string>IPControlAgent</string>
     <key>CFBundleVersion</key>
-    <string>1.0.8</string>
+    <string>1.0.10</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.8</string>
+    <string>1.0.10</string>
     <key>LSMinimumSystemVersion</key>
     <string>$MIN_OS</string>
     <key>NSHighResolutionCapable</key>

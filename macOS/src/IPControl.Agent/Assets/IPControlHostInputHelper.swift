@@ -16,19 +16,36 @@ struct HostInputEvent: Encodable {
     let wheelDelta: Int
 }
 
+final class CursorPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 final class CursorSurface: NSView {
-    let blank = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true },
-                         hotSpot: .zero)
+    let blank = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { bounds in
+        NSColor.clear.setFill()
+        bounds.fill(using: .copy)
+        return true
+    }, hotSpot: .zero)
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: blank)
     }
+
+    override func cursorUpdate(with event: NSEvent) {
+        blank.set()
+    }
 }
 
 final class CursorAnchor {
-    private let panel: NSPanel
+    private let panel: CursorPanel
     private let surface: CursorSurface
     private var anchor: CGPoint?
+    private var previousApp: NSRunningApplication?
+    private var cursorHidden = false
+    private var cursorDetached = false
+    private var captureId = 0
+
     private var timer: DispatchSourceTimer?
     private var corrections = 0
     private var filtered = 0
@@ -37,18 +54,24 @@ final class CursorAnchor {
     private var warpDelta = CGPoint.zero
     private var warpTime: TimeInterval = 0
 
+    var isCapturing: Bool { anchor != nil }
+
     init() {
         let bounds = NSRect(x: 0, y: 0, width: 160, height: 160)
         surface = CursorSurface(frame: bounds)
-        panel = NSPanel(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = CursorPanel(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isOpaque = false
-        panel.backgroundColor = .clear
+        panel.backgroundColor = NSColor.black.withAlphaComponent(1.0 / 255.0)
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.contentView = surface
+        surface.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .cursorUpdate, .inVisibleRect],
+                                              owner: surface, userInfo: nil))
+        NotificationCenter.default.addObserver(self, selector: #selector(activateCursorMask),
+            name: NSApplication.didBecomeActiveNotification, object: NSApp)
     }
 
     func start(at entry: CGPoint) {
@@ -57,6 +80,9 @@ final class CursorAnchor {
         let point = CGEvent(source: nil)?.location ?? entry
         let origin = frame.contains(point) ? point : entry
         anchor = origin
+        captureId += 1
+        let currentId = captureId
+        previousApp = NSWorkspace.shared.frontmostApplication
         corrections = 0
         filtered = 0
         moves = 0
@@ -64,14 +90,33 @@ final class CursorAnchor {
         captureAt = ProcessInfo.processInfo.systemUptime
         panel.setFrameOrigin(NSPoint(x: screen.frame.minX + origin.x - panel.frame.width / 2,
                                      y: screen.frame.maxY - origin.y - panel.frame.height / 2))
-        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
         panel.invalidateCursorRects(for: surface)
-        surface.blank.set()
+        NSApp.activate(ignoringOtherApps: true)
+        activateCursorMask()
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak self] in
+            guard let self = self, self.isCapturing, self.captureId == currentId else { return }
+            self.activateCursorMask()
+            log("Cursor mask active=\(NSApp.isActive) key=\(self.panel.isKeyWindow) hidden=\(self.cursorHidden) detached=\(self.cursorDetached)")
+        }
         let check = DispatchSource.makeTimerSource(queue: .main)
         check.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8))
         check.setEventHandler { [weak self] in self?.correctDrift() }
         timer = check
         check.resume()
+    }
+
+    @objc private func activateCursorMask() {
+        guard isCapturing else { return }
+        surface.blank.set()
+        guard NSApp.isActive else { return }
+        if !cursorHidden {
+            NSCursor.hide()
+            cursorHidden = true
+        }
+        if !cursorDetached {
+            cursorDetached = CGAssociateMouseAndMouseCursorPosition(boolean_t(0)) == .success
+        }
     }
 
     private func correctDrift() {
@@ -115,20 +160,34 @@ final class CursorAnchor {
         return (deltaX, deltaY)
     }
 
-    func stop() {
-        guard anchor != nil else { return }
+    func stop(returnPoint: CGPoint?) {
+        guard isCapturing else { return }
+        anchor = nil
         timer?.cancel()
         timer = nil
-        anchor = nil
-        panel.orderOut(nil)
+        if cursorDetached {
+            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+            cursorDetached = false
+        }
+        if let point = returnPoint { CGWarpMouseCursorPosition(point) }
         NSCursor.arrow.set()
+        if cursorHidden {
+            NSCursor.unhide()
+            cursorHidden = false
+        }
+        panel.orderOut(nil)
+        if NSApp.isActive, let previousApp = previousApp,
+           previousApp.processIdentifier != getpid(), !previousApp.isTerminated {
+            if #available(macOS 14.0, *) { NSApp.yieldActivation(to: previousApp) }
+            previousApp.activate(options: [])
+        }
+        previousApp = nil
         log("Cursor anchor released: moves=\(moves) corrections=\(corrections) filtered=\(filtered)")
     }
 }
 
 final class HostInputState {
     var remoteActive = false
-    var cursorDetached = false
     var keyboardAvailable = false
     var lastConfigureAt = Date.distantPast
     var cooldownUntil = Date.distantPast
@@ -136,7 +195,6 @@ final class HostInputState {
     var edge = "none"
     var edgeMin = 0.0
     var edgeMax = 1.0
-    var cursorHidden = false
     var mouseSharingEnabled = true
     var keyboardSharingEnabled = true
     var keyboardOnlyEnabled = false
@@ -172,18 +230,9 @@ func log(_ message: String) {
 }
 
 func restoreLocalCursor(_ reason: String) {
-    guard state.remoteActive || state.cursorHidden || state.cursorDetached else { return }
+    guard state.remoteActive || cursorAnchor.isCapturing else { return }
     state.remoteActive = false
-    cursorAnchor.stop()
-    if state.cursorDetached {
-        CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
-        state.cursorDetached = false
-    }
-    if let point = state.enterPoint { CGWarpMouseCursorPosition(point) }
-    if state.cursorHidden {
-        CGDisplayShowCursor(CGMainDisplayID())
-        state.cursorHidden = false
-    }
+    cursorAnchor.stop(returnPoint: state.enterPoint)
     state.enterPoint = nil
     state.cooldownUntil = Date().addingTimeInterval(0.18)
     log("Restored local cursor: \(reason)")
@@ -258,12 +307,9 @@ func anchorPoint(_ point: CGPoint, frame: CGRect, edge: String) -> CGPoint {
 }
 
 func captureRemoteCursor() {
-    guard state.remoteActive, let entry = state.enterPoint,
-          !state.cursorHidden, !state.cursorDetached else { return }
-    state.cursorDetached = CGAssociateMouseAndMouseCursorPosition(boolean_t(0)) == .success
+    guard state.remoteActive, let entry = state.enterPoint, !cursorAnchor.isCapturing else { return }
     cursorAnchor.start(at: entry)
-    state.cursorHidden = CGDisplayHideCursor(CGMainDisplayID()) == .success
-    log("Remote cursor captured: hidden=\(state.cursorHidden) detached=\(state.cursorDetached)")
+    log("Remote cursor captured")
 }
 
 func cancelRemoteControl(_ reason: String) {
@@ -272,6 +318,12 @@ func cancelRemoteControl(_ reason: String) {
 }
 
 installShutdownRecovery()
+
+for notification in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+    NSWorkspace.shared.notificationCenter.addObserver(forName: notification, object: nil, queue: .main) { _ in
+        if state.remoteActive { cancelRemoteControl("session inactive") }
+    }
+}
 
 func reportLocalActivity(_ type: CGEventType) {
     let now = Date()
