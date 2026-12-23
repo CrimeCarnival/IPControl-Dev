@@ -160,6 +160,7 @@ function renderDevices() {
 }
 
 const keyboard = $('keyboardSharingEnabled'), target = $('keyboardTargetDevice');
+const loginStartup = $('loginStartup');
 keyboard.onchange = () => {
   $('keyboardOnlyEnabled').disabled = target.disabled = !keyboard.checked;
 };
@@ -180,19 +181,28 @@ $('openSettings').onclick = async () => {
       target.add(new Option('已保存的设备（离线）', saved));
     }
     target.value = saved || '';
+    const startup = settings.LoginStartup;
+    loginStartup.disabled = !startup?.Available;
+    loginStartup.defaultChecked = loginStartup.checked = !!startup?.Enabled;
+    text('startupHint', startup?.Message);
+    $('startupHint').hidden = !startup?.Message;
     openForm('settingsForm');
   } catch (error) {
     notice(error.message);
   }
 };
 onSubmit('settingsForm', async () => {
-  await postJson('/input-sharing/update', {
+  const response = await postJson('/input-sharing/update', {
     mouseSharingEnabled: $('mouseSharingEnabled').checked,
     keyboardSharingEnabled: keyboard.checked,
     keyboardOnlyEnabled: keyboard.checked && $('keyboardOnlyEnabled').checked,
-    keyboardTargetDeviceId: target.value
+    keyboardTargetDeviceId: target.value,
+    loginStartup: !loginStartup.disabled && loginStartup.checked !== loginStartup.defaultChecked
+      ? loginStartup.checked : undefined
   });
-  notice('键鼠共享设置已更新');
+  notice(response.headers.get('X-Login-Startup') === 'requires-approval'
+    ? '请在“系统设置 → 通用 → 登录项”中允许 IPControl，开机启动才能生效。'
+    : '设置已保存');
 });
 
 const canvas = $('screenCanvas');

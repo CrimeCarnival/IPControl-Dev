@@ -141,6 +141,8 @@ internal sealed class HostSettingsDialog : HostDialog
     private readonly CheckBox _clipboard;
     private readonly CheckBox _tls;
     private readonly CheckBox _binary;
+    private readonly CheckBox _loginStartup;
+    private readonly bool _initialLoginStartup;
     private readonly NumericUpDown _frequency;
     private readonly NumericUpDown _port;
     private readonly ComboBox _target;
@@ -155,7 +157,7 @@ internal sealed class HostSettingsDialog : HostDialog
     public bool Binary => _binary.Checked;
 
     public HostSettingsDialog(HostSettings settings, IEnumerable<ScreenNode> nodes, Func<ScreenNode, bool> online)
-        : base("设置", 553)
+        : base("设置", 629)
     {
         Caption("输入与同步", 22, 14, 360, true);
         _mouse = Toggle("共享鼠标", settings.MouseSharingEnabled, 50);
@@ -190,6 +192,33 @@ internal sealed class HostSettingsDialog : HostDialog
         _binary.Enabled = !_tls.Checked;
         _tls.CheckedChanged += (_, _) => _binary.Enabled = !_tls.Checked;
         Caption("连接与性能选项在重启后对所有连接生效。", 24, 445, 400);
+        Caption("启动", 22, 487, 380, true);
+        _loginStartup = Toggle("开机启动（登录 Windows 时）", false, 522);
+        try
+        {
+            _initialLoginStartup = _loginStartup.Checked = LoginStartup.IsEnabled();
+        }
+        catch (Exception ex)
+        {
+            _loginStartup.Enabled = false;
+            _loginStartup.Text = "开机启动（无法读取本机启动项）";
+            HostLogger.Error("Cannot read login startup item.", ex);
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.Cancel || DialogResult != DialogResult.OK || _loginStartup.Checked == _initialLoginStartup) return;
+        try
+        {
+            LoginStartup.SetEnabled(_loginStartup.Checked);
+        }
+        catch (Exception ex)
+        {
+            e.Cancel = true;
+            MessageBox.Show(this, $"无法更改开机启动：{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     public void Apply(HostSettings settings)

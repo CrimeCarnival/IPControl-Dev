@@ -93,7 +93,7 @@ internal sealed class CommandButton : Button
         Quiet = quiet;
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        BackColor = Color.Transparent;
+        SetStyle(ControlStyles.Opaque | ControlStyles.ResizeRedraw, true);
         Font = AppTheme.Body;
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
@@ -104,14 +104,10 @@ internal sealed class CommandButton : Button
     protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _pressed = true; Invalidate(); }
     protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _pressed = false; Invalidate(); }
 
-    protected override void OnPaintBackground(PaintEventArgs e)
-    {
-        e.Graphics.Clear(Parent is SurfacePanel ? AppTheme.Surface : Parent?.BackColor ?? AppTheme.Background);
-    }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics graphics = e.Graphics;
+        graphics.Clear(Parent is SurfacePanel ? AppTheme.Surface : Parent?.BackColor ?? AppTheme.Background);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         int Px(int size) => AppTheme.Scale(this, size);
         Color ink = Primary && Enabled ? AppTheme.AccentInk : AppTheme.Ink;

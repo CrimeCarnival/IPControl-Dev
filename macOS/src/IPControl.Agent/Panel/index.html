@@ -70,11 +70,13 @@
     <footer><button type="button">取消</button><button class="primary">连接</button></footer>
   </form>
   <form id="settingsForm" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
-    <h2 id="settingsTitle">键鼠共享</h2>
+    <h2 id="settingsTitle">设置</h2>
     <label>共享鼠标<input id="mouseSharingEnabled" type="checkbox" role="switch"></label>
     <label>共享键盘<input id="keyboardSharingEnabled" type="checkbox" role="switch"></label>
     <label>仅用键盘控制目标设备<input id="keyboardOnlyEnabled" type="checkbox" role="switch"></label>
     <label>键盘目标<select id="keyboardTargetDevice"></select></label>
+    <label>开机启动（登录 Mac 时）<input id="loginStartup" type="checkbox" role="switch" aria-describedby="startupHint"></label>
+    <p id="startupHint" hidden></p>
     <footer><button type="button">取消</button><button class="primary">保存</button></footer>
   </form>
   <form id="screenForm" role="dialog" aria-modal="true" aria-labelledby="screenTitle" hidden>

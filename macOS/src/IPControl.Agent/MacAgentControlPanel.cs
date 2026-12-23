@@ -147,7 +147,15 @@ internal sealed class MacAgentControlPanel : IAsyncDisposable
                     await WriteJsonAsync(context.Response, _hostService.Devices).ConfigureAwait(false);
                     break;
                 case "/input-sharing.json":
-                    await WriteJsonAsync(context.Response, _inputSharing.Snapshot()).ConfigureAwait(false);
+                    var sharing = _inputSharing.Snapshot();
+                    await WriteJsonAsync(context.Response, new
+                    {
+                        sharing.MouseSharingEnabled,
+                        sharing.KeyboardSharingEnabled,
+                        sharing.KeyboardOnlyEnabled,
+                        sharing.KeyboardTargetDeviceId,
+                        LoginStartup = MacLoginStartup.Read()
+                    }).ConfigureAwait(false);
                     break;
                 case "/input-sharing/update":
                     await HandleInputSharingUpdateAsync(context).ConfigureAwait(false);
@@ -225,6 +233,32 @@ internal sealed class MacAgentControlPanel : IAsyncDisposable
     {
         using JsonDocument doc = await JsonDocument.ParseAsync(context.Request.InputStream).ConfigureAwait(false);
         JsonElement root = doc.RootElement;
+        if (root.TryGetProperty("loginStartup", out var startup))
+        {
+            if (context.Request.Headers["Origin"] != Url.TrimEnd('/') ||
+                context.Request.ContentType?.Split(';')[0].Trim() != "application/json" ||
+                startup.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                context.Response.StatusCode = 400;
+                await WritePlainAsync(context.Response, "请从本机设置界面更改开机启动。").ConfigureAwait(false);
+                return;
+            }
+
+            try
+            {
+                var state = MacLoginStartup.SetEnabled(startup.GetBoolean());
+                if (!state.Available || state.Enabled != startup.GetBoolean())
+                    throw new InvalidOperationException(state.Message.Length > 0 ? state.Message : "系统未保存登录项。");
+                if (state.NeedsApproval)
+                    context.Response.Headers["X-Login-Startup"] = "requires-approval";
+            }
+            catch (Exception ex)
+            {
+                context.Response.StatusCode = 409;
+                await WritePlainAsync(context.Response, $"无法更改开机启动：{ex.Message}").ConfigureAwait(false);
+                return;
+            }
+        }
         _inputSharing.Update(
             ReadBool(root, "mouseSharingEnabled", defaultValue: true),
             ReadBool(root, "keyboardSharingEnabled", defaultValue: true),
